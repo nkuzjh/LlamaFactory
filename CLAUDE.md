@@ -1,1 +1,2 @@
-.ai/CLAUDE.md
+@../project-hub/AGENTS.md
+@AGENTS.md
