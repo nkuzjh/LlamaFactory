@@ -1,3 +1,5 @@
+> 旧账本，不再更新，也不再是唯一结果事实源。结果已迁入 [project-hub/experiments.md](../project-hub/experiments.md)，新结果只登记在那里；项目入口是 [project-hub/README.md](../project-hub/README.md)，不一致时以 project-hub 为准。
+
 # BrickNet-MM 实验结果账本
 
 本文档是 LEGO 项目的唯一结果事实源。阅读顺序：[BrickNet-MM Agentic LEGO Planner README](../BrickNet/BrickNet-MM%20Agentic%20LEGO%20Planner/README.md) → [Constructor Plan.md](../BrickNet/BrickNet-MM%20Agentic%20LEGO%20Planner/Constructor%20Plan.md)。

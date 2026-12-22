@@ -1,3 +1,5 @@
+> 旧文档，不再更新。UM 各实验的命令仍以本文为准；项目入口和前置阅读改为 [project-hub/README.md](../project-hub/README.md)，在新环境重跑的命令记在 [project-hub/commands.md](../project-hub/commands.md)。
+
 # Experiment record
 
 前置阅读：[Planner README](../BrickNet/BrickNet-MM%20Agentic%20LEGO%20Planner/README.md) → [Constructor Plan](../BrickNet/BrickNet-MM%20Agentic%20LEGO%20Planner/Constructor%20Plan.md)。结果账本：[experiment_results.md](experiment_results.md)。
