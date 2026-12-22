@@ -22,5 +22,4 @@ make quality                    # 代码质量检查，不改文件
 ```
 
 ## 上游说明
-- 迁移到 `project-hub/` 之前的 agent 说明已改名为 `AGENTS.upstream.md`，原样存档；和项目规范不一致时按项目规范。
-- 上游自带的 `CLAUDE.md` 已改名为 `CLAUDE.upstream.md`，它是指向 `.ai/CLAUDE.md` 的软链接。改上游代码时参考它；和项目规范不一致时按项目规范。
+上游自带的 `CLAUDE.md` 已改名为 `CLAUDE.upstream.md`，它是指向 `.ai/CLAUDE.md` 的软链接。改上游代码时参考它；和项目规范不一致时按项目规范。
