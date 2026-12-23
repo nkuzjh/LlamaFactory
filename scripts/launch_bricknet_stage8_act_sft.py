@@ -9,6 +9,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 from llamafactory.extras.stage8_gate import (
     evaluate_stage8_build_report,
 )
@@ -24,6 +26,15 @@ RUNS = {
     "R1-C": "qwen35_08b_bricknet_stage8_r1_c_act_correction_10k.yaml",
     "R1-B": "qwen35_08b_bricknet_stage8_r1_b_act_rollback_10k.yaml",
 }
+
+
+def _yaml_adapters(config: Path) -> list[Path]:
+    """Adapters the training YAML starts from, resolved against the repository root."""
+    if not config.is_file():
+        return []
+    value = (yaml.safe_load(config.read_text(encoding="utf-8")) or {}).get("adapter_name_or_path") or []
+    names = [item.strip() for item in value.split(",")] if isinstance(value, str) else list(value)
+    return [(ROOT / str(name)).resolve() for name in names if str(name)]
 
 
 def line_count(path: Path) -> int:
@@ -63,6 +74,10 @@ def main():
         blockers.append("WAIT_STAGE8_ZERO_TRUNCATION_TOKEN_AUDIT")
     else:
         boundary_plan = Path(audit.get("boundary_plan", ""))
+        if not boundary_plan.is_file():
+            # The audit records the absolute path of the machine that ran it;
+            # the plan is written next to the audit report.
+            boundary_plan = report.with_suffix(".boundary_plan.jsonl")
         if (
             not boundary_plan.is_file()
             or audit.get("cutoff_hits") != 0
@@ -108,8 +123,7 @@ def main():
         blockers.append("WAIT_STAGE8_INITIALIZATION_LOGIT_AND_FREEZE_AUDIT")
     else:
         # Which adapters Stage 8 starts from is set by the training YAML; only their presence is checked.
-        adapter_paths = [Path(str(path)).resolve() for path in initialization.get("adapter_chain", [])]
-        missing = [str(path) for path in adapter_paths if not (path / "adapter_config.json").is_file()]
+        missing = [str(path) for path in _yaml_adapters(config) if not (path / "adapter_config.json").is_file()]
         if missing:
             blockers.append(f"WAIT_STAGE8_FROZEN_ADAPTER_CHAIN: missing adapters {missing}")
 

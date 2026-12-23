@@ -488,6 +488,19 @@ def _full_length_validation(dataset: Dataset, length_column: str, input_column: 
     }
 
 
+def _recorded_length_validation_clean(recorded: Any, datasets: DatasetDict) -> bool:
+    """Whether the manifest records a clean full length scan of every split."""
+    if not isinstance(recorded, dict) or set(recorded) != set(datasets):
+        return False
+    return all(
+        isinstance(item, dict)
+        and item.get("eligible") is True
+        and item.get("mismatch_count") == 0
+        and item.get("rows") == len(datasets[split])
+        for split, item in recorded.items()
+    )
+
+
 def _pt_exp2_eval_split(datasets: DatasetDict) -> str:
     """Return the current LlamaFactory validation split for strict PT caches."""
     candidates = [split for split in datasets if split == "validation" or split.startswith("validation_")]
@@ -515,12 +528,28 @@ _CONTRACT_COMPARED_KEYS = {
 }
 
 
+def _entry_without_path_prefix(entry: Any) -> Any:
+    """Keep only the last two segments of a registry entry's ``file_name``.
+
+    The directory prefix is spelled differently on each machine, and as an
+    absolute path in registries written before they moved to relative paths.
+    The file it names is the same; every other key of the entry is compared.
+    """
+    if not isinstance(entry, dict) or not isinstance(entry.get("file_name"), str):
+        return entry
+    return {**entry, "file_name": "/".join(Path(entry["file_name"]).parts[-2:])}
+
+
 def _comparable(field: str, value: Any) -> Any:
     """Project one manifest field onto the keys that ``check_cache`` compares."""
     keys = _CONTRACT_COMPARED_KEYS.get(field)
     if keys is None or not isinstance(value, dict):
         return value
     result = {key: value.get(key) for key in keys}
+    if field == "dataset" and isinstance(result["selected_entries"], dict):
+        result["selected_entries"] = {
+            name: _entry_without_path_prefix(entry) for name, entry in result["selected_entries"].items()
+        }
     if field == "canonical_dataset" and isinstance(result["shard_evidence"], list):
         result["shard_evidence"] = [
             {key: item_value for key, item_value in item.items() if key != "sha256"}
@@ -549,9 +578,9 @@ def check_cache(
     """Validate cache structure and, when supplied, its persisted input contract.
 
     Callers that gate training should pass ``config_path`` and
-    ``require_manifest=True``.  A PT-exp2 canonical contract always forces a
-    full Arrow length validation, even when the caller leaves
-    ``full_length_validation`` false.
+    ``require_manifest=True``.  Every row's length is rescanned only with
+    ``full_length_validation``; the builder does that once after a build.
+    Without it, a required manifest must record that scan as clean.
     """
     result: dict[str, Any] = {
         "path": str(path),
@@ -605,7 +634,7 @@ def check_cache(
     result["length_dtype"] = _feature_dtype(datasets["train"], length_column)
     # ``require_manifest`` is the explicit strict gate when no YAML is
     # available; with a YAML, the PT canonical contract is the strict gate.
-    must_validate_all_lengths = full_length_validation or strict_manifest
+    must_validate_all_lengths = full_length_validation
     if must_validate_all_lengths:
         try:
             if pt_eval_split is None:
@@ -713,6 +742,8 @@ def check_cache(
         }
         if manifest.get("sampled_validation_rows") != live_samples:
             mismatches.append("sampled_validation_rows")
+    elif strict_manifest and not _recorded_length_validation_clean(manifest.get("length_validation"), datasets):
+        mismatches.append("length_validation")
     if manifest.get("dataset_schema") != _detailed_schema(datasets):
         mismatches.append("dataset_schema")
     if mismatches:

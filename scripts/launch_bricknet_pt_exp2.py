@@ -876,7 +876,6 @@ def _length_cache_check(config_path: Path, *, strict_text8m: bool = False) -> di
                 "input_ids",
                 config_path=config_path,
                 require_manifest=True,
-                full_length_validation=True,
             )
         except Exception as exc:
             result["error"] = f"TOKENIZED_CACHE_STRICT_CHECK_FAILED:{type(exc).__name__}:{exc}"
@@ -1319,7 +1318,7 @@ def _run_train_or_predict(args: argparse.Namespace) -> None:
                         "event": "text8m_prelaunch_cache_validation",
                         "config": str(config_path),
                         "require_manifest": True,
-                        "full_length_validation": True,
+                        "full_length_validation": False,
                         "checks": cache_checks,
                         "blockers": cache_blockers,
                     },

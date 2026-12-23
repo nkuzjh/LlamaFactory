@@ -116,9 +116,12 @@ CUDA_VISIBLE_DEVICES=0 llamafactory-cli train \
 - launcher 和 cache builder 按 `../project-hub/AGENTS.md` 的"不过度防御"处理哈希：只记录，不拦截。脚本里没有写死的哈希常量，不重算大文件哈希，不钉 GPU 号、绝对路径和软链接与否。
 - 仍然会拦的：必需的文件和目录不存在、行数或样本数不对、audit 报告有错误或截断、tokenizer 特殊 token 不符、基座 revision 不符、输出已存在。
 - tokenized cache 是否可用按字段判断：模型名和 revision、数据集名和 registry 条目、预处理字段、行数、列和长度校验。改了别的预处理参数要换新的 `tokenized_path`。`--refresh-manifest` 已删除。
+- registry 条目里的 `file_name` 只比最后两段（所在目录名和文件名），其余字段全比。改路径之前建的 cache、别的机器上建的 cache 不会因为路径写法被判过期。
+- 长度的全量核对只在 builder 建完 cache 后做一次，结果记在 cache 的 manifest 里；text8m launcher 启动时看这条记录，不再重扫。要手动重扫，用 `scripts/build_tokenized_cache_with_length.py --check-only --full-length-validation`。
 - 下游 launcher 的 `--gpus` 可以填任意卡号。
 - rowbal launcher（`scripts/launch_bricknet_pt_exp2_mm_rowbal_cont3.py`）的训练可以用任意张卡，只要求每卡 batch × 梯度累积 × 卡数等于 16，因为后面按 16 算每个 epoch 的 checkpoint 步数；实际拆法记在 run manifest 的 `batch` 里。预测和评测仍然只用一张卡。cache 的逐行长度核对只在 `prepare-cache` 建完 cache 后做一次，启动训练时只看行数和列。
 - Stage 8 训练从哪些 adapter 开始，由训练 YAML 的 `adapter_name_or_path` 决定，launcher 只检查它们存在。评测 launcher 里 R1-S、R1-C、R1-B 的 adapter 组合是写在脚本里的实验定义；换起点训练的 Stage 8 是新实验，要在那里加一行。
+- Stage 8 的数据和报告是从别的机器同步来的也能用：build report 里记的 Stage 5 报告路径在本机不存在时，评测 launcher 到本机 `../BrickNet` 下的同一相对位置找；token audit 里记的 boundary plan 路径不存在时，训练 launcher 到 audit 报告旁边找同名文件。
 
 ## checkpoint 与 adapter
 - 只做 adapter 推理：带 `adapter_config.json` 和 `adapter_model.safetensors` 即可。

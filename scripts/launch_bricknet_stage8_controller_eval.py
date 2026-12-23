@@ -170,7 +170,7 @@ def main() -> None:
     if STAGE8_BUILD_REPORT.is_file():
         try:
             build_report = json.loads(STAGE8_BUILD_REPORT.read_text(encoding="utf-8"))
-            stage5_binding = resolve_stage5_report_binding(build_report)
+            stage5_binding = resolve_stage5_report_binding(build_report, bricknet_root=BRICKNET_ROOT)
         except (json.JSONDecodeError, ValueError) as exc:
             stage5_error = str(exc)
         else:

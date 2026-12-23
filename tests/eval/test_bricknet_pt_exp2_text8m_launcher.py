@@ -590,7 +590,6 @@ class Text8mLauncherTest(unittest.TestCase):
                 "input_ids",
                 config_path=config,
                 require_manifest=True,
-                full_length_validation=True,
             )
 
             strict_check.return_value = {"eligible": True, "train_rows": 7_698_260}

@@ -164,3 +164,27 @@ def test_stage8_eval_resolves_fixed_stage5_report(tmp_path):
         "path": str(stage5_report.resolve()),
         "sha256": file_sha256(stage5_report),
     }
+
+
+def test_stage8_eval_finds_stage5_report_recorded_on_another_machine(tmp_path):
+    bricknet_root = tmp_path / "BrickNet"
+    stage5_report = bricknet_root / "outputs_preprocess/stage5/report.json"
+    stage5_report.parent.mkdir(parents=True)
+    stage5_report.write_text('{"stage5_replay_gate_passed": true}\n')
+    recorded = "/other/machine/task/BrickNet/outputs_preprocess/stage5/report.json"
+    build = {
+        "schema_version": "bricknet-stage8-act-sft-build-report-v1",
+        "stage5_replay_gate": {"path": recorded, "stage5_replay_gate_passed": True},
+    }
+    assert resolve_stage5_report_binding(build, bricknet_root=bricknet_root) == {
+        "path": str(stage5_report.resolve()),
+        "sha256": file_sha256(stage5_report),
+        "recorded_path": recorded,
+    }
+    try:
+        resolve_stage5_report_binding(build)
+    except ValueError as exc:
+        assert "fixed Stage-5 report is missing" in str(exc)
+    else:
+        raise AssertionError("a report recorded elsewhere must not resolve without the local BrickNet root")
+

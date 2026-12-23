@@ -147,8 +147,15 @@ def resolve_stage8_comparator(run: str) -> str:
         raise ValueError(f"{run} is not a Stage-8 trained policy") from exc
 
 
-def resolve_stage5_report_binding(build_report: dict[str, Any]) -> dict[str, str]:
-    """Resolve the Stage-5 report recorded by the formal Stage-8 build."""
+def resolve_stage5_report_binding(
+    build_report: dict[str, Any], *, bricknet_root: Path | None = None
+) -> dict[str, str]:
+    """Resolve the Stage-5 report recorded by the formal Stage-8 build.
+
+    The build report records the absolute path of the machine that made it.
+    When that path does not exist here and ``bricknet_root`` is given, the same
+    file is looked up under this machine's BrickNet repository.
+    """
     if build_report.get("schema_version") != "bricknet-stage8-act-sft-build-report-v1":
         raise ValueError("Stage-8 build report schema mismatch")
     stage5 = build_report.get("stage5_replay_gate")
@@ -158,9 +165,19 @@ def resolve_stage5_report_binding(build_report: dict[str, Any]) -> dict[str, str
     if not isinstance(path_value, str) or not path_value:
         raise ValueError("Stage-8 build report lacks the Stage-5 report path")
     path = Path(path_value).resolve()
+    recorded_elsewhere = False
+    if not path.is_file() and bricknet_root is not None:
+        parts = Path(path_value).parts
+        if bricknet_root.name in parts:
+            index = len(parts) - 1 - parts[::-1].index(bricknet_root.name)
+            path = bricknet_root.joinpath(*parts[index + 1 :]).resolve()
+            recorded_elsewhere = True
     if not path.is_file():
         raise ValueError(f"fixed Stage-5 report is missing: {path}")
-    return {"path": str(path), "sha256": file_sha256(path)}
+    binding = {"path": str(path), "sha256": file_sha256(path)}
+    if recorded_elsewhere:
+        binding["recorded_path"] = path_value
+    return binding
 
 
 def evaluate_initialization_gate(

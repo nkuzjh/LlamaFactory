@@ -424,7 +424,9 @@ class TokenizedCacheManifestTest(unittest.TestCase):
                 )
                 shutil.rmtree(output)
                 replacement.rename(output)
-                result = BUILDER.check_cache(output, "length", config_path=config, require_manifest=True)
+                result = BUILDER.check_cache(
+                    output, "length", config_path=config, require_manifest=True, full_length_validation=True
+                )
 
             assert not result["eligible"]
             assert result["error"] == "LENGTH_VALUE_MISMATCH"
@@ -449,7 +451,7 @@ class TokenizedCacheManifestTest(unittest.TestCase):
             assert not output.exists()
             assert not any(output.parent.glob(f".{output.name}.building-*"))
 
-    def test_pt_exp2_tampered_length_is_rejected_even_without_full_flag(self) -> None:
+    def test_pt_exp2_tampered_length_is_found_by_the_full_scan(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             data = root / "data"
@@ -485,11 +487,64 @@ class TokenizedCacheManifestTest(unittest.TestCase):
                 )
                 shutil.rmtree(output)
                 replacement.rename(output)
-                result = BUILDER.check_cache(output, "length", config_path=config, require_manifest=True)
+                result = BUILDER.check_cache(
+                    output, "length", config_path=config, require_manifest=True, full_length_validation=True
+                )
 
             assert not result["eligible"]
             assert result["error"] == "LENGTH_VALUE_MISMATCH"
             assert result["length_validation"]["train"]["mismatch_count"] == 1
+
+    def test_pt_exp2_check_without_full_flag_relies_on_the_recorded_scan(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "data"
+            config = root / "train.yaml"
+            source = root / "source"
+            output = root / "cache"
+            _write_pt_fixture(data)
+            _pt_config(config, data)
+            _save_source(source, eval_rows=BUILDER.PT_EXP2_EVAL_EXPECTED_ROWS)
+
+            with (
+                mock.patch.object(BUILDER, "PT_EXP2_EXPECTED_ROWS", 3),
+                mock.patch.object(
+                    BUILDER, "_build_base_cache", side_effect=lambda _config, path: shutil.copytree(source, path)
+                ),
+                _fake_pt_snapshot(root),
+                mock.patch.object(BUILDER, "_full_length_validation", wraps=BUILDER._full_length_validation) as scan,
+            ):
+                BUILDER.build_with_length(config, None, output, "length", "input_ids", 2, 1)
+                scan.reset_mock()
+                launch = BUILDER.check_cache(output, "length", config_path=config, require_manifest=True)
+                assert launch["eligible"], launch
+                scan.assert_not_called()
+
+                manifest_path = output / BUILDER.MANIFEST_NAME
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest["length_validation"]["train"].update({"mismatch_count": 1, "eligible": False})
+                _write_json(manifest_path, manifest)
+                unclean = BUILDER.check_cache(output, "length", config_path=config, require_manifest=True)
+
+            assert not unclean["eligible"]
+            assert unclean["error"] == "CACHE_MANIFEST_CONTRACT_MISMATCH"
+            assert unclean["contract_mismatches"] == ["length_validation"]
+
+    def test_registry_entries_are_compared_without_the_path_prefix(self) -> None:
+        def contract(file_name: str) -> dict:
+            entry = {"file_name": file_name, "formatting": "sharegpt"}
+            return {"train": ["D"], "eval": [], "selected_entries": {"D": entry}, "registry": file_name}
+
+        relative = BUILDER._comparable("dataset", contract("../../BrickNet/outputs_preprocess/10k/D.jsonl"))
+        absolute = BUILDER._comparable("dataset", contract("/data/old/BrickNet/outputs_preprocess/10k/D.jsonl"))
+        assert relative == absolute
+        other_directory = BUILDER._comparable("dataset", contract("../../BrickNet/outputs_preprocess/smoke64/D.jsonl"))
+        other_file = BUILDER._comparable("dataset", contract("../../BrickNet/outputs_preprocess/10k/E.jsonl"))
+        assert relative != other_directory
+        assert relative != other_file
+        changed = contract("../../BrickNet/outputs_preprocess/10k/D.jsonl")
+        changed["selected_entries"]["D"]["formatting"] = "alpaca"
+        assert relative != BUILDER._comparable("dataset", changed)
 
     def test_pt_exp2_incomplete_audit_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
