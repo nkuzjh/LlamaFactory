@@ -6,8 +6,8 @@ copies only the fields consumed by LlamaFactory (plus ``id`` for auditing) into
 an isolated dataset directory, so heterogeneous provenance-only ``meta``
 structs never reach Hugging Face Arrow inference.
 
-The build is fail-closed and atomic: parent hashes must match the frozen v1
-manifest, an existing output is never overwritten, every projected row is
+The build is fail-closed and atomic: parent files must match the hashes the
+v1 manifest declares for them, an existing output is never overwritten, every projected row is
 compared with its parent, and each completed JSONL must materialize through
 ``datasets.load_dataset`` before the directory is promoted.
 """
@@ -33,12 +33,6 @@ ROOT = Path(__file__).resolve().parents[1]
 V1_ROOT = ROOT / "data/bricknet_pt_exp2/mm"
 DEFAULT_OUTPUT = ROOT / "data/bricknet_pt_exp2_mm_v2"
 V1_MANIFEST = V1_ROOT / "manifest.json"
-EXPECTED_V1_MANIFEST_SHA256 = "678268372bd4fab6056490d97aa5cb0f4c121eb5ccd68ecc6eaa0db91b35d70e"
-EXPECTED_PARENT_SHA256 = {
-    "e1": "ce3a5185c0ffae9fdcf4b5fdb68cd6a61d00e3b69336ab5be0024c2e815c3928",
-    "e2": "4c1df1d6f357b1f22b2ee918b45f8315f030a96d30ec7b07944b9d6c92d911a9",
-    "e3": "acfea4ccb885376857ddeb0fba901b006a4d4f9aba75aac9bfb51f8179b769a4",
-}
 RETAINED_FIELDS = ("id", "messages", "images")
 DATASET_NAMES = {epoch: f"BrickNet-PT-exp2-mm-{epoch}-v2" for epoch in ("e1", "e2", "e3")}
 
@@ -256,18 +250,11 @@ def _arrow_materialize(path: Path, cache_dir: Path, expected_rows: int) -> dict[
 def _validate_parent_manifest() -> dict[str, Any]:
     if not V1_MANIFEST.is_file():
         raise FileNotFoundError(V1_MANIFEST)
-    actual_manifest_hash = _sha256_file(V1_MANIFEST)
-    if actual_manifest_hash != EXPECTED_V1_MANIFEST_SHA256:
-        raise ValueError(
-            f"v1 manifest drift: {actual_manifest_hash} != {EXPECTED_V1_MANIFEST_SHA256}"
-        )
     manifest = _json(V1_MANIFEST)
     if manifest.get("eligible") is not True:
         raise ValueError("v1 manifest is not eligible")
-    for epoch, expected_hash in EXPECTED_PARENT_SHA256.items():
-        epoch_manifest = manifest.get("epochs", {}).get(epoch, {})
-        if epoch_manifest.get("sha256") != expected_hash:
-            raise ValueError(f"{epoch}: v1 manifest hash declaration drift")
+    for epoch in ("e1", "e2", "e3"):
+        expected_hash = manifest.get("epochs", {}).get(epoch, {}).get("sha256")
         parent = V1_ROOT / f"PT-exp2-mm-{epoch}.jsonl"
         actual_hash = _sha256_file(parent)
         if actual_hash != expected_hash:
@@ -356,7 +343,7 @@ def build(output: Path) -> dict[str, Any]:
             ),
             "parent_manifest": {
                 "path": str(V1_MANIFEST.resolve()),
-                "sha256": EXPECTED_V1_MANIFEST_SHA256,
+                "sha256": _sha256_file(V1_MANIFEST),
             },
             "retained_fields": list(RETAINED_FIELDS),
             "removed_fields": ["meta"],

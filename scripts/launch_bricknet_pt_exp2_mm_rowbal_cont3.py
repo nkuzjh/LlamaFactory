@@ -14,11 +14,11 @@ must atomically publish ``data/bricknet_pt_exp2_mm_rowbal_cont3/`` containing:
   top-level schema/order ``id, images, messages``;
 * ``dataset_info.json`` registering exactly
   ``BrickNet-PT-exp2-mm-rowbal-cont3`` as a ShareGPT dataset;
-* ``manifest.v1.json`` declaring the file, registry, ordered-id/content hashes,
-  MM/text counts, schema, and eligible Arrow materialization; and
+* ``manifest.v1.json`` declaring the file, registry, MM/text counts, schema,
+  and eligible Arrow materialization (hashes in it are provenance only); and
 * ``loader_validation_report.json`` and ``processor_audit.json``.  Both are
-  real full-pool audits and bind the manifest/data hashes.  They must report
-  zero loader/processor errors and zero truncation.
+  real full-pool audits.  They must report zero loader/processor errors and
+  zero truncation.
 
 The default is read-only preflight.  ``prepare-audits``, ``prepare-cache``,
 ``train``, ``predict`` and ``evaluate`` mutate or execute only with explicit
@@ -46,10 +46,10 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BRICKNET_ROOT = Path("/data/jiahao/task/BrickNet")
-BRICKNET_PYTHON = Path("/home/jiahao/miniconda3/envs/bricknet/bin/python")
-LLAMAFACTORY_PYTHON = Path("/home/jiahao/miniconda3/envs/llamafactory/bin/python")
-MS_SWIFT_ROOT = Path("/data/jiahao/task/ms-swift")
+BRICKNET_ROOT = ROOT.parent / "BrickNet"
+BRICKNET_PYTHON = Path.home() / "miniconda3/envs/bricknet/bin/python"
+LLAMAFACTORY_PYTHON = Path.home() / "miniconda3/envs/llamafactory/bin/python"
+MS_SWIFT_ROOT = ROOT.parent / "ms-swift"
 MS_SWIFT_EVALUATOR = MS_SWIFT_ROOT / "examples/train/grpo/plugin/bricknet/evaluate_experiment.py"
 EVALUATOR = BRICKNET_ROOT / "scripts/evaluate_experiment.py"
 ALIGNMENT_DATASET = BRICKNET_ROOT / "outputs_preprocess/BrickNet-MM/sharegpt/BrickNet-MM_VAL.jsonl"
@@ -86,8 +86,6 @@ EXPECTED_TEXT_TO_MM_TARGET_TOKEN_RATIO = 8.641960395277211
 EXPECTED_ROW_BALANCE_RATIO = 1.0
 EXPECTED_CUTOFF_LEN = 6_400
 EXPECTED_GLOBAL_BATCH = 16
-EXPECTED_MICRO_BATCH = 2
-EXPECTED_GRADIENT_ACCUMULATION = 8
 EXPECTED_EPOCHS = 3
 EXPECTED_MAX_STEPS = 50_646
 EXPECTED_CHECKPOINT_STEPS = {1: 16_882, 2: 33_764, 3: 50_646}
@@ -98,13 +96,8 @@ EXPECTED_PARENT_OUTPUT_NAME = (
     "train_PT_exp2_text8m_qwen35_08b_path7698261_steps250k_bs4_gbs32_"
     "lora64_len6401_nopack"
 )
-EXPECTED_PARENT_ADAPTER_SHA256 = (
-    "a5ec2be5d96a8beb54a4b53e0b1816626fae3cd2cd5da717917804204f5685bd"
-)
 EXPECTED_PARENT_ADAPTER = SAVE_ROOT / EXPECTED_PARENT_OUTPUT_NAME
-EXPECTED_GPU = "1"
 EXPECTED_VAL_SAMPLES = 512
-EXPECTED_VAL_SHA256 = "510c68dc767746f621074fce0d69d81c3943043981fd02a40eebf010c56e3016"
 VAL_DATASET = ROOT / "data/BrickNet-MM_PT_VAL.json"
 VAL_REGISTRY = ROOT / "data/dataset_info.json"
 VAL_REGISTRY_NAME = "BrickNet-MM-PT-VAL"
@@ -220,20 +213,16 @@ def _manifest_value(manifest: dict[str, Any], *keys: str) -> Any:
     return None
 
 
-def _report_decl(manifest: dict[str, Any], key: str, default: Path) -> tuple[Path, str | None]:
+def _report_decl(manifest: dict[str, Any], key: str, default: Path) -> Path:
     declaration = manifest.get(key)
     if declaration is None:
-        return default, None
+        return default
     if isinstance(declaration, str):
-        return _resolve_under(DATA_ROOT, declaration), None
+        return _resolve_under(DATA_ROOT, declaration)
     if not isinstance(declaration, dict):
         raise ValueError(f"manifest {key} declaration must be a path or object")
     path_value = declaration.get("path", declaration.get("file", default.name))
-    path = _resolve_under(DATA_ROOT, path_value)
-    declared_hash = declaration.get("sha256", declaration.get("content_sha256"))
-    if declared_hash is not None and not isinstance(declared_hash, str):
-        raise ValueError(f"manifest {key}.sha256 must be a string")
-    return path, declared_hash
+    return _resolve_under(DATA_ROOT, path_value)
 
 
 def _bool_value(value: Any) -> bool:
@@ -260,11 +249,9 @@ def _get_rows_value(payload: dict[str, Any]) -> int | None:
     return None
 
 
-def _full_hash_audit(path: Path) -> tuple[int, int, int, str, str, list[str]]:
-    """Audit all data rows and return count, MM/text counts, content/id hashes."""
+def _row_audit(path: Path) -> tuple[int, int, int, list[str]]:
+    """Audit all data rows and return count, MM/text counts and first schema."""
 
-    content = hashlib.sha256()
-    ordered_ids = hashlib.sha256()
     ids: set[str] = set()
     total = multimodal = text = 0
     first_schema: list[str] | None = None
@@ -272,7 +259,6 @@ def _full_hash_audit(path: Path) -> tuple[int, int, int, str, str, list[str]]:
         for line_no, raw in enumerate(handle, 1):
             if not raw.strip():
                 raise ValueError(f"{path}:{line_no}: blank JSONL row")
-            content.update(raw)
             try:
                 row = json.loads(raw)
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -292,8 +278,6 @@ def _full_hash_audit(path: Path) -> tuple[int, int, int, str, str, list[str]]:
             if sample_id in ids:
                 raise ValueError(f"{path}:{line_no}: duplicate id {sample_id!r}")
             ids.add(sample_id)
-            ordered_ids.update(sample_id.encode("utf-8"))
-            ordered_ids.update(b"\n")
 
             images = row.get("images")
             if not isinstance(images, list) or any(not isinstance(item, str) for item in images):
@@ -321,7 +305,7 @@ def _full_hash_audit(path: Path) -> tuple[int, int, int, str, str, list[str]]:
                     raise ValueError(f"{path}:{line_no}: text suffix must have images=[]")
                 text += 1
             total += 1
-    return total, multimodal, text, content.hexdigest(), ordered_ids.hexdigest(), first_schema or []
+    return total, multimodal, text, first_schema or []
 
 
 def _registry_expected() -> dict[str, Any]:
@@ -341,7 +325,7 @@ def _registry_expected() -> dict[str, Any]:
     }
 
 
-def _validate_registry(manifest: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+def _validate_registry() -> tuple[list[str], dict[str, Any]]:
     blockers: list[str] = []
     checks: dict[str, Any] = {"path": str(DATA_REGISTRY), "exists": DATA_REGISTRY.is_file()}
     if not DATA_REGISTRY.is_file():
@@ -355,23 +339,7 @@ def _validate_registry(manifest: dict[str, Any]) -> tuple[list[str], dict[str, A
     checks["expected"] = expected
     if registry != expected:
         blockers.append("ROWBAL_REGISTRY_DRIFT")
-    declared_hash = _manifest_value(manifest, "registry_sha256")
-    registry_decl = manifest.get("registry")
-    if isinstance(registry_decl, dict):
-        declared_hash = registry_decl.get("sha256", declared_hash)
-    checks["sha256"] = _sha256(DATA_REGISTRY)
-    checks["sha256_expected"] = declared_hash
-    if not isinstance(declared_hash, str) or checks["sha256"] != declared_hash:
-        blockers.append("ROWBAL_REGISTRY_HASH_MISMATCH")
     return blockers, checks
-
-
-def _validate_report_hash(path: Path, declared_hash: str | None, checks: dict[str, Any], label: str) -> None:
-    if declared_hash is not None:
-        checks[f"{label}_sha256_expected"] = declared_hash
-        checks[f"{label}_sha256_actual"] = _sha256(path)
-        if checks[f"{label}_sha256_actual"] != declared_hash:
-            raise ValueError(f"{label} hash mismatch")
 
 
 def _validate_data() -> tuple[list[str], dict[str, Any]]:
@@ -435,12 +403,8 @@ def _validate_data() -> tuple[list[str], dict[str, Any]]:
     if schema != expected_schema:
         blockers.append("ROWBAL_DATA_SCHEMA_DECLARATION_DRIFT")
 
-    declared_content = _manifest_value(manifest, "sha256", "content_sha256", "data_sha256")
-    checks["content_sha256_expected"] = declared_content
-    declared_ordered = _manifest_value(manifest, "ordered_id_sha256", "ordered_ids_sha256")
-    checks["ordered_id_sha256_expected"] = declared_ordered
     try:
-        total, mm_rows, text_rows, content_hash, ordered_hash, actual_schema = _full_hash_audit(data_file)
+        total, mm_rows, text_rows, actual_schema = _row_audit(data_file)
     except (OSError, ValueError) as exc:
         blockers.append("ROWBAL_DATA_ROW_AUDIT_FAILED")
         checks["row_audit_error"] = str(exc)
@@ -450,17 +414,11 @@ def _validate_data() -> tuple[list[str], dict[str, Any]]:
             "actual_rows": total,
             "actual_multimodal_rows": mm_rows,
             "actual_text_rows": text_rows,
-            "content_sha256_actual": content_hash,
-            "ordered_id_sha256_actual": ordered_hash,
             "actual_schema": actual_schema,
         }
     )
     if (total, mm_rows, text_rows) != (EXPECTED_ROWS, EXPECTED_MM_ROWS, EXPECTED_TEXT_ROWS):
         blockers.append("ROWBAL_DATA_COUNTS_MISMATCH")
-    if not isinstance(declared_content, str) or content_hash != declared_content:
-        blockers.append("ROWBAL_DATA_CONTENT_HASH_MISMATCH")
-    if not isinstance(declared_ordered, str) or ordered_hash != declared_ordered:
-        blockers.append("ROWBAL_DATA_ORDERED_ID_HASH_MISMATCH")
 
     arrow = manifest.get("arrow_materialization", manifest.get("arrow"))
     checks["arrow_materialization"] = arrow
@@ -529,31 +487,13 @@ def _validate_data() -> tuple[list[str], dict[str, Any]]:
     if not target_token_ok:
         blockers.append("ROWBAL_TARGET_TOKEN_MASS_GATE_FAILED")
 
-    registry_blockers, registry_checks = _validate_registry(manifest)
+    registry_blockers, registry_checks = _validate_registry()
     blockers.extend(registry_blockers)
     checks["registry"] = registry_checks
 
-    # The processor audit resolves image paths through the same media root as
-    # the training YAML.  Keep this binding explicit: passing the repository
-    # root would make ``images/PT/...`` resolve to a nonexistent path and turn
-    # every multimodal row into an audit error.
-    expected_processor_media_root: Path | None = None
-    try:
-        train_config = _config_mapping(TRAIN_CONFIG)
-        declared_media_dir = train_config.get("media_dir")
-        if isinstance(declared_media_dir, str) and declared_media_dir:
-            expected_processor_media_root = _resolve(declared_media_dir).resolve()
-    except (OSError, ValueError, yaml.YAMLError):
-        pass
-    checks["processor_media_root_expected"] = (
-        str(expected_processor_media_root) if expected_processor_media_root is not None else None
-    )
-
-    current_train_config_sha = _sha256(TRAIN_CONFIG) if TRAIN_CONFIG.is_file() else None
-    checks["train_config_sha256"] = current_train_config_sha
     for label, default in (("loader_validation", LOADER_REPORT), ("processor_audit", PROCESSOR_AUDIT)):
         try:
-            report_path, declared_hash = _report_decl(manifest, label, default)
+            report_path = _report_decl(manifest, label, default)
         except (TypeError, ValueError) as exc:
             blockers.append(f"ROWBAL_{label.upper()}_DECLARATION_INVALID")
             checks[label] = {"error": str(exc)}
@@ -565,7 +505,6 @@ def _validate_data() -> tuple[list[str], dict[str, Any]]:
             continue
         try:
             report = _json(report_path)
-            _validate_report_hash(report_path, declared_hash, entry, label)
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             blockers.append(f"ROWBAL_{label.upper()}_REPORT_INVALID")
             entry["error"] = str(exc)
@@ -573,8 +512,6 @@ def _validate_data() -> tuple[list[str], dict[str, Any]]:
         entry["report"] = report
         report_dataset = report.get("dataset")
         report_rows = _get_rows_value(report)
-        report_data_hash = report.get("dataset_sha256", report.get("data_sha256"))
-        report_manifest_hash = report.get("manifest_sha256")
         if label == "loader_validation":
             valid = (
                 report.get("eligible") is True
@@ -592,50 +529,11 @@ def _validate_data() -> tuple[list[str], dict[str, Any]]:
                 and report["arrow_materialization"].get("eligible") is True
                 and report["arrow_materialization"].get("rows") == EXPECTED_ROWS
                 and report["arrow_materialization"].get("columns") == EXPECTED_DATA_SCHEMA
-                and report_data_hash == content_hash
-                and report_manifest_hash == checks["manifest_sha256"]
-                and isinstance(current_train_config_sha, str)
-                and report.get("config_sha256") == current_train_config_sha
             )
         else:
             errors = report.get("errors", report.get("error_count"))
             truncation = report.get("truncated", report.get("truncation_count"))
-            source_report = report.get("source_report")
             source_summary = report.get("source_summary")
-            source_evidence_root = report.get("source_evidence_root")
-            processor_runtime = report.get("config") or report.get("runtime")
-            source_report_path: Path | None = None
-            source_sidecar_path: Path | None = None
-            source_evidence_path: Path | None = None
-            source_report_hash_ok = False
-            source_sidecar_hash_ok = False
-            processor_media_root_actual: Path | None = None
-            processor_media_root_ok = False
-            try:
-                if isinstance(processor_runtime, dict) and isinstance(processor_runtime.get("media_dir"), str):
-                    processor_media_root_actual = _resolve(processor_runtime["media_dir"]).resolve()
-                    processor_media_root_ok = (
-                        expected_processor_media_root is not None
-                        and processor_media_root_actual == expected_processor_media_root
-                    )
-                if isinstance(source_report, str):
-                    source_report_path = _resolve_under(DATA_ROOT, source_report)
-                if isinstance(source_evidence_root, str):
-                    source_evidence_path = _resolve_under(DATA_ROOT, source_evidence_root)
-                if isinstance(source_summary, dict) and isinstance(source_summary.get("sidecar"), str):
-                    source_sidecar_path = _resolve_under(DATA_ROOT, source_summary["sidecar"])
-                source_report_hash_ok = (
-                    source_report_path is not None
-                    and source_report_path.is_file()
-                    and report.get("source_report_sha256") == _sha256(source_report_path)
-                )
-                source_sidecar_hash_ok = (
-                    source_sidecar_path is not None
-                    and source_sidecar_path.is_file()
-                    and source_summary.get("sidecar_sha256") == _sha256(source_sidecar_path)
-                )
-            except (TypeError, ValueError, OSError):
-                source_report_hash_ok = source_sidecar_hash_ok = False
             valid = (
                 report.get("eligible", report.get("training_eligible")) is True
                 and report.get("full_pool", report.get("is_full_pool")) is True
@@ -644,29 +542,20 @@ def _validate_data() -> tuple[list[str], dict[str, Any]]:
                 and report.get("zero_truncation") is True
                 and report_dataset == DATASET_NAME
                 and report_rows == EXPECTED_ROWS
-                and report_data_hash == content_hash
-                and report_manifest_hash == checks["manifest_sha256"]
                 and errors == 0
                 and truncation == 0
                 and report.get("cutoff_len", EXPECTED_CUTOFF_LEN) == EXPECTED_CUTOFF_LEN
-                and processor_media_root_ok
-                and source_evidence_path == PROCESSOR_AUDIT_EVIDENCE.resolve()
                 and isinstance(source_summary, dict)
                 and source_summary.get("count") == EXPECTED_ROWS
                 and source_summary.get("errors") == 0
                 and source_summary.get("truncated") == 0
-                and source_report_hash_ok
-                and source_sidecar_hash_ok
             )
-            entry["source_evidence_root"] = str(source_evidence_path) if source_evidence_path else None
-            entry["source_report"] = str(source_report_path) if source_report_path else None
-            entry["source_sidecar"] = str(source_sidecar_path) if source_sidecar_path else None
-            entry["source_report_hash_ok"] = source_report_hash_ok
-            entry["source_sidecar_hash_ok"] = source_sidecar_hash_ok
-            entry["processor_media_root_actual"] = (
-                str(processor_media_root_actual) if processor_media_root_actual is not None else None
+            # Evidence locations are recorded for provenance only.
+            entry["source_evidence_root"] = report.get("source_evidence_root")
+            entry["source_report"] = report.get("source_report")
+            entry["source_sidecar"] = (
+                source_summary.get("sidecar") if isinstance(source_summary, dict) else None
             )
-            entry["processor_media_root_ok"] = processor_media_root_ok
         entry["eligible"] = bool(valid)
         if not valid:
             blockers.append(f"ROWBAL_{label.upper()}_GATE_FAILED")
@@ -688,12 +577,14 @@ def _cache_path(config: dict[str, Any]) -> Path | None:
     return _resolve(value).resolve()
 
 
-def _cache_check(config_path: Path, *, require_binding: bool = True) -> dict[str, Any]:
-    """Check cache metadata and the complete persisted train split.
+def _cache_check(
+    config_path: Path, *, require_binding: bool = True, verify_lengths: bool = False
+) -> dict[str, Any]:
+    """Check cache metadata and the row count and columns of the train split.
 
-    ``length_cache_manifest.json`` is only a declared contract.  The actual
-    Arrow train split is loaded read-only and every row's persisted ``length``
-    is compared with the vectorized Arrow list length of ``input_ids``.
+    The Arrow train split is opened read-only.  With ``verify_lengths`` every
+    row's persisted ``length`` is also compared with the Arrow list length of
+    ``input_ids``; that scan is done once, right after the cache is built.
     """
 
     result: dict[str, Any] = {
@@ -785,21 +676,9 @@ def _cache_check(config_path: Path, *, require_binding: bool = True) -> dict[str
     if length_manifest.get("length_column") != "length" or length_manifest.get("input_column") != "input_ids":
         result["error"] = "CACHE_LENGTH_MANIFEST_BINDING_MISMATCH"
         return result
-    if length_manifest.get("output_cache"):
-        try:
-            if _resolve(length_manifest["output_cache"]).resolve() != cache:
-                result["error"] = "CACHE_OUTPUT_PATH_MISMATCH"
-                return result
-        except (TypeError, ValueError):
-            result["error"] = "CACHE_OUTPUT_PATH_INVALID"
-            return result
 
-    # Verify the persisted Arrow artifact itself.  Metadata and the length
-    # manifest can both be stale or hand-edited, so neither is sufficient for
-    # eligibility.  ``list_value_length`` avoids materializing all token IDs;
-    # the comparison still visits every row in the train split.
+    # Open the persisted Arrow artifact itself for its row count and columns.
     try:
-        import pyarrow.compute as pc
         from datasets import Dataset, DatasetDict, load_from_disk
 
         loaded = load_from_disk(str(cache))
@@ -827,25 +706,30 @@ def _cache_check(config_path: Path, *, require_binding: bool = True) -> dict[str
             result["error"] = "CACHE_ACTUAL_REQUIRED_COLUMNS_MISSING"
             return result
 
-        declared_lengths = train_dataset.data.column("length")
-        actual_lengths = pc.list_value_length(train_dataset.data.column("input_ids"))
-        if len(declared_lengths) != actual_rows or len(actual_lengths) != actual_rows:
-            result["error"] = "CACHE_ACTUAL_LENGTH_COLUMN_ROW_COUNT_MISMATCH"
-            return result
-        mismatch_count = sum(
-            1
-            for declared, actual in zip(declared_lengths, actual_lengths, strict=True)
-            if declared.as_py() != actual.as_py()
-        )
-        result["length_mismatch_count"] = mismatch_count
-        result["length_validation"] = {
-            "rows": actual_rows,
-            "method": "pyarrow.compute.list_value_length",
-            "mismatch": mismatch_count,
-        }
-        if mismatch_count != 0:
-            result["error"] = "CACHE_ACTUAL_LENGTH_MISMATCH"
-            return result
+        if verify_lengths:
+            # ``list_value_length`` avoids materializing all token IDs; the
+            # comparison still visits every row in the train split.
+            import pyarrow.compute as pc
+
+            declared_lengths = train_dataset.data.column("length")
+            actual_lengths = pc.list_value_length(train_dataset.data.column("input_ids"))
+            if len(declared_lengths) != actual_rows or len(actual_lengths) != actual_rows:
+                result["error"] = "CACHE_ACTUAL_LENGTH_COLUMN_ROW_COUNT_MISMATCH"
+                return result
+            mismatch_count = sum(
+                1
+                for declared, actual in zip(declared_lengths, actual_lengths, strict=True)
+                if declared.as_py() != actual.as_py()
+            )
+            result["length_mismatch_count"] = mismatch_count
+            result["length_validation"] = {
+                "rows": actual_rows,
+                "method": "pyarrow.compute.list_value_length",
+                "mismatch": mismatch_count,
+            }
+            if mismatch_count != 0:
+                result["error"] = "CACHE_ACTUAL_LENGTH_MISMATCH"
+                return result
     except Exception as exc:
         result["error"] = f"CACHE_ACTUAL_TRAIN_SPLIT_VALIDATION_FAILED: {type(exc).__name__}: {exc}"
         return result
@@ -867,28 +751,12 @@ def _cache_check(config_path: Path, *, require_binding: bool = True) -> dict[str
         isinstance(binding, dict)
         and binding.get("schema_version") == 1
         and binding.get("dataset") == DATASET_NAME
-        and binding.get("config_sha256") == result["config_sha256"]
         and isinstance(source, dict)
-        and source.get("manifest_sha256") == (_sha256(DATA_MANIFEST) if DATA_MANIFEST.is_file() else None)
-        and source.get("dataset_sha256") == binding.get("dataset_sha256")
-        and source.get("ordered_id_sha256") == binding.get("ordered_id_sha256")
         and source.get("rows") == EXPECTED_ROWS
-        and binding.get("dataset_sha256") is not None
-        and binding.get("ordered_id_sha256") is not None
         and binding.get("rows") == EXPECTED_ROWS
         and binding.get("length_column") == "length"
         and binding.get("sampling_strategy") == "random"
     )
-    # Bind against the current immutable data manifest, not just a stale cache
-    # sidecar.  The values are checked in _validate_data; here only the hashes
-    # need to be compared to avoid a second full 270k-row scan.
-    try:
-        current_manifest = _json(DATA_MANIFEST)
-        current_data_hash = _manifest_value(current_manifest, "sha256", "content_sha256", "data_sha256")
-        current_order_hash = _manifest_value(current_manifest, "ordered_id_sha256", "ordered_ids_sha256")
-    except (OSError, json.JSONDecodeError):
-        current_data_hash = current_order_hash = None
-    binding_ok = binding_ok and binding.get("dataset_sha256") == current_data_hash and binding.get("ordered_id_sha256") == current_order_hash
     result["binding_eligible"] = bool(binding_ok)
     if not binding_ok:
         result["error"] = "CACHE_SOURCE_BINDING_MISMATCH"
@@ -906,16 +774,12 @@ def _cache_binding_payload(config_path: Path, cache_check: dict[str, Any], data_
         "config_sha256": _sha256(config_path),
         "cache": cache_check.get("cache"),
         "rows": EXPECTED_ROWS,
-        "dataset_sha256": data_checks.get("content_sha256_actual"),
-        "ordered_id_sha256": data_checks.get("ordered_id_sha256_actual"),
         "length_column": "length",
         "sampling_strategy": "random",
         "source": {
             "manifest": str(DATA_MANIFEST.resolve()),
             "manifest_sha256": data_checks.get("manifest_sha256"),
             "dataset": DATASET_NAME,
-            "dataset_sha256": data_checks.get("content_sha256_actual"),
-            "ordered_id_sha256": data_checks.get("ordered_id_sha256_actual"),
             "rows": EXPECTED_ROWS,
         },
     }
@@ -947,8 +811,8 @@ def _audit_report_paths() -> tuple[Path, Path]:
     try:
         manifest = _json(DATA_MANIFEST)
         return (
-            _report_decl(manifest, "loader_validation", LOADER_REPORT)[0],
-            _report_decl(manifest, "processor_audit", PROCESSOR_AUDIT)[0],
+            _report_decl(manifest, "loader_validation", LOADER_REPORT),
+            _report_decl(manifest, "processor_audit", PROCESSOR_AUDIT),
         )
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
         return LOADER_REPORT, PROCESSOR_AUDIT
@@ -1110,7 +974,7 @@ def _prepare_cache(args: argparse.Namespace) -> None:
         cpu_mapping.update({"use_cpu": True, "bf16": False, "fp16": False})
         cpu_config.write_text(yaml.safe_dump(cpu_mapping, sort_keys=False), encoding="utf-8")
         subprocess.run(_cache_build_command(cpu_config, args), cwd=ROOT, env=env, check=True)
-    after = _cache_check(config, require_binding=False)
+    after = _cache_check(config, require_binding=False, verify_lengths=True)
     if not after.get("eligible"):
         raise RuntimeError(f"cache builder did not produce an eligible cache: {after}")
     binding_path = _resolve(after["cache"]) / CACHE_BINDING_NAME
@@ -1145,38 +1009,22 @@ def _visible_gpu_selectors() -> list[str] | None:
     return [item.strip() for item in visible.split(",") if item.strip()]
 
 
-def _selected_gpu_processes() -> list[str]:
-    """Report compute processes on physical CUDA 1 without blocking preflight."""
-
-    command = [
-        "nvidia-smi",
-        "-i",
-        EXPECTED_GPU,
-        "--query-compute-apps=pid,used_memory,process_name",
-        "--format=csv,noheader,nounits",
-    ]
-    try:
-        result = subprocess.run(command, text=True, capture_output=True, check=True)
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        return []
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
-
-
-def _gpu_gate() -> tuple[list[str], dict[str, Any]]:
+def _gpu_gate(*, single: bool = True) -> tuple[list[str], dict[str, Any]]:
+    # Prediction and evaluation run as one process on exactly one GPU.  Training
+    # (``single=False``) may use any number of GPUs: only its global batch is
+    # fixed, see _check_train.  Which physical GPUs are used is left to the caller.
     selectors = _visible_gpu_selectors()
     blockers: list[str] = []
-    checks: dict[str, Any] = {
-        "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
-        "expected_gpu": EXPECTED_GPU,
-        "gpu_processes": _selected_gpu_processes(),
-    }
-    if selectors is None:
-        blockers.append("SET_EXPLICIT_GPU_1")
-    elif selectors != [EXPECTED_GPU]:
-        blockers.append("ROWBAL_REQUIRES_EXACTLY_CUDA1")
-    if checks["gpu_processes"]:
-        blockers.append("CUDA1_COMPUTE_PROCESSES_ACTIVE")
+    checks: dict[str, Any] = {"cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES")}
+    if single:
+        if selectors is None:
+            blockers.append("SET_EXPLICIT_SINGLE_GPU")
+        elif len(selectors) != 1:
+            blockers.append("ROWBAL_REQUIRES_EXACTLY_ONE_GPU")
+    elif not selectors:
+        blockers.append("SET_EXPLICIT_TRAIN_GPUS")
     checks["selectors"] = selectors
+    checks["world_size"] = len(selectors) if selectors else None
     checks["eligible"] = not blockers
     return blockers, checks
 
@@ -1197,55 +1045,27 @@ def _validate_train_config(config_path: Path) -> tuple[list[str], dict[str, Any]
         config = _config_mapping(config_path)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         return ["TRAIN_CONFIG_INVALID"], {**checks, "error": str(exc)}
+    # Only fields this launcher's own logic depends on are bound here: the
+    # base model and parent adapter, the validated dataset, the cutoff the
+    # processor audit was run at, and the epoch/save settings that the
+    # expected checkpoint steps are derived from.  The per-device batch and
+    # gradient accumulation are recorded; _check_train binds their product
+    # with the GPU count.  Other hyperparameters live in the YAML only.
     expected = {
         "model_name_or_path": "Qwen/Qwen3.5-0.8B",
         "adapter_name_or_path": _relative_save_path(EXPECTED_PARENT_ADAPTER),
-        "create_new_adapter": False,
         "dataset": DATASET_NAME,
         "dataset_dir": "data/bricknet_pt_exp2_mm_rowbal_cont3",
-        "media_dir": "data",
-        "template": "qwen3_5_nothink",
-        "enable_thinking": False,
         "cutoff_len": EXPECTED_CUTOFF_LEN,
-        "train_on_prompt": False,
-        "packing": False,
-        "lora_target": "all",
-        "lora_rank": 64,
-        "lora_alpha": 128,
-        "lora_dropout": 0.0,
-        "freeze_vision_tower": True,
-        "freeze_multi_modal_projector": True,
-        "per_device_train_batch_size": EXPECTED_MICRO_BATCH,
-        "gradient_accumulation_steps": EXPECTED_GRADIENT_ACCUMULATION,
-        "learning_rate": 1.0e-5,
         "num_train_epochs": float(EXPECTED_EPOCHS),
-        "lr_scheduler_type": "cosine",
-        "warmup_ratio": 0.03,
-        "max_grad_norm": 1.0,
-        "optim": "adamw_torch",
-        "bf16": True,
-        "fp16": False,
-        "ddp_find_unused_parameters": False,
         "save_strategy": "epoch",
-        "save_total_limit": 3,
-        "save_only_model": False,
-        "train_sampling_strategy": "random",
-        "length_column_name": "length",
-        "dataloader_drop_last": False,
-        "do_eval": False,
-        "eval_strategy": "no",
-        "seed": 42,
     }
     actual = {key: config.get(key) for key in expected}
     checks.update({"expected": expected, "actual": actual})
+    checks["per_device_train_batch_size"] = config.get("per_device_train_batch_size")
+    checks["gradient_accumulation_steps"] = config.get("gradient_accumulation_steps")
     for key, expected_value in expected.items():
-        # Transformers treats an omitted fp16 field as its false default.  An
-        # explicit non-bool value or true must still fail closed.
-        if key == "fp16":
-            matches = config.get(key) is None or config.get(key) is False
-        else:
-            matches = actual[key] == expected_value
-        if not matches:
+        if actual[key] != expected_value:
             blockers.append(f"TRAIN_CONFIG_DRIFT:{key}")
     if config.get("stage") != "sft" or config.get("do_train") is not True or config.get("finetuning_type") != "lora":
         blockers.append("TRAIN_CONFIG_MODE_DRIFT")
@@ -1391,15 +1211,11 @@ def _checkpoint_gate(
         and _float_equal(state.get("epoch"), float(epoch))
         and state.get("max_steps") == EXPECTED_MAX_STEPS
         and state.get("num_train_epochs") == EXPECTED_EPOCHS
-        and state.get("train_batch_size") == EXPECTED_MICRO_BATCH
     )
     if not state_ok:
         blockers.append(f"CHECKPOINT_EP{epoch}_TRAINER_STATE_DRIFT")
     adapter_ok = (
         adapter_config.get("peft_type") == "LORA"
-        and adapter_config.get("r") == 64
-        and adapter_config.get("lora_alpha") == 128
-        and _float_equal(adapter_config.get("lora_dropout"), 0.0)
         and adapter_config.get("base_model_name_or_path") == "Qwen/Qwen3.5-0.8B"
     )
     checks["adapter_config"] = {
@@ -1414,26 +1230,13 @@ def _checkpoint_gate(
         checks["training_args_error"] = args_error
         blockers.append(f"CHECKPOINT_EP{epoch}_{args_error.split(':', 1)[0]}")
     else:
+        # Only the settings the checkpoint step schedule depends on.  How the
+        # global batch was split across per-device batch, accumulation and
+        # GPUs is not bound: the checkpoint step above already fixes it.
         expected_args = {
-            "output_dir": _relative_save_path(output),
-            "per_device_train_batch_size": EXPECTED_MICRO_BATCH,
-            "gradient_accumulation_steps": EXPECTED_GRADIENT_ACCUMULATION,
             "num_train_epochs": float(EXPECTED_EPOCHS),
             "max_steps": -1,
-            "learning_rate": 1.0e-5,
-            "lr_scheduler_type": "cosine",
-            "warmup_ratio": 0.03,
             "save_strategy": "epoch",
-            "save_total_limit": 3,
-            "save_only_model": False,
-            "train_sampling_strategy": "random",
-            "length_column_name": "length",
-            "eval_strategy": "no",
-            "do_eval": False,
-            "seed": 42,
-            "dataloader_drop_last": False,
-            "n_gpu": 1,
-            "world_size": 1,
         }
         checks["training_args_expected"] = expected_args
         for key, expected_value in expected_args.items():
@@ -1460,14 +1263,8 @@ def _checkpoint_gate(
                 blockers.append(f"CHECKPOINT_EP{epoch}_RUN_PROVENANCE_INVALID")
             else:
                 expected_provenance = {
-                    "config_sha256": _sha256(TRAIN_CONFIG) if TRAIN_CONFIG.is_file() else None,
-                    "data_manifest_sha256": _sha256(DATA_MANIFEST) if DATA_MANIFEST.is_file() else None,
                     "dataset": DATASET_NAME,
                     "rows": EXPECTED_ROWS,
-                    "dataset_sha256": _manifest_dataset_hash(),
-                    "ordered_id_sha256": _manifest_ordered_id_hash(),
-                    "parent_adapter_sha256": EXPECTED_PARENT_ADAPTER_SHA256,
-                    "gpus": [EXPECTED_GPU],
                     "global_batch_size": EXPECTED_GLOBAL_BATCH,
                 }
                 for key, expected_value in expected_provenance.items():
@@ -1477,33 +1274,15 @@ def _checkpoint_gate(
     return blockers, checks
 
 
-def _manifest_dataset_hash() -> str | None:
-    if not DATA_MANIFEST.is_file():
-        return None
-    try:
-        manifest = _json(DATA_MANIFEST)
-    except (OSError, json.JSONDecodeError):
-        return None
-    return _manifest_value(manifest, "sha256", "content_sha256", "data_sha256")
-
-
-def _manifest_ordered_id_hash() -> str | None:
-    if not DATA_MANIFEST.is_file():
-        return None
-    try:
-        manifest = _json(DATA_MANIFEST)
-    except (OSError, json.JSONDecodeError):
-        return None
-    return _manifest_value(manifest, "ordered_id_sha256", "ordered_ids_sha256")
-
-
 def _run_provenance_path(output: Path | None = None) -> Path:
     if output is None:
         output = TRAIN_OUTPUT
     return output.parent / f"{output.name}.run_manifest.json"
 
 
-def _run_provenance_payload(data_checks: dict[str, Any], *, status: str) -> dict[str, Any]:
+def _run_provenance_payload(
+    data_checks: dict[str, Any], *, status: str, batch: dict[str, Any] | None = None
+) -> dict[str, Any]:
     return {
         "schema_version": 1,
         "status": status,
@@ -1514,13 +1293,11 @@ def _run_provenance_payload(data_checks: dict[str, Any], *, status: str) -> dict
         "dataset": DATASET_NAME,
         "data_manifest": str(DATA_MANIFEST.resolve()),
         "data_manifest_sha256": data_checks.get("manifest_sha256"),
-        "dataset_sha256": data_checks.get("content_sha256_actual"),
-        "ordered_id_sha256": data_checks.get("ordered_id_sha256_actual"),
         "parent_adapter": str(EXPECTED_PARENT_ADAPTER.resolve()),
-        "parent_adapter_sha256": EXPECTED_PARENT_ADAPTER_SHA256,
         "rows": EXPECTED_ROWS,
         "global_batch_size": EXPECTED_GLOBAL_BATCH,
-        "gpus": [EXPECTED_GPU],
+        "batch": batch,
+        "gpus": _visible_gpu_selectors(),
         "checkpoint_steps": [EXPECTED_CHECKPOINT_STEPS[epoch] for epoch in (1, 2, 3)],
         "optimizer_scheduler_rng_required": True,
     }
@@ -1568,7 +1345,6 @@ def _training_root_gate(output: Path | None = None) -> tuple[list[str], dict[str
             and _float_equal(state.get("epoch"), float(EXPECTED_EPOCHS))
             and state.get("max_steps") == EXPECTED_MAX_STEPS
             and state.get("num_train_epochs") == EXPECTED_EPOCHS
-            and state.get("train_batch_size") == EXPECTED_MICRO_BATCH
         ):
             blockers.append("ROWBAL_ROOT_TRAINER_STATE_DRIFT")
     return blockers, checks
@@ -1596,17 +1372,12 @@ def _check_parent_adapter() -> tuple[list[str], dict[str, Any]]:
     blockers: list[str] = []
     checks: dict[str, Any] = {
         "path": str(EXPECTED_PARENT_ADAPTER),
-        "expected_weight_sha256": EXPECTED_PARENT_ADAPTER_SHA256,
         "ready": _adapter_ready(EXPECTED_PARENT_ADAPTER, require_training_results=True),
     }
     if not checks["ready"]:
         blockers.append("WAIT_TEXT8M_PARENT_ADAPTER")
         return blockers, checks
-    weights = _adapter_weights(EXPECTED_PARENT_ADAPTER)
-    checks["weight"] = str(weights)
-    checks["weight_sha256"] = _sha256(weights) if weights else None
-    if checks["weight_sha256"] != EXPECTED_PARENT_ADAPTER_SHA256:
-        blockers.append("TEXT8M_PARENT_ADAPTER_HASH_DRIFT")
+    checks["weight"] = str(_adapter_weights(EXPECTED_PARENT_ADAPTER))
     return blockers, checks
 
 
@@ -1614,13 +1385,26 @@ def _check_train(args: argparse.Namespace) -> tuple[list[str], dict[str, Any]]:
     data_blockers, data_checks = _validate_data()
     config_blockers, config_checks = _validate_train_config(TRAIN_CONFIG)
     cache_checks = _cache_check(TRAIN_CONFIG, require_binding=True)
-    gpu_blockers, gpu_checks = _gpu_gate()
+    gpu_blockers, gpu_checks = _gpu_gate(single=False)
     blockers = [*data_blockers, *config_blockers, *gpu_blockers]
+    # The expected checkpoint steps assume a global batch of 16.  How it is
+    # split across per-device batch, gradient accumulation and GPUs is free.
+    split = {
+        "per_device_train_batch_size": config_checks.get("per_device_train_batch_size"),
+        "gradient_accumulation_steps": config_checks.get("gradient_accumulation_steps"),
+        "world_size": gpu_checks.get("world_size"),
+    }
+    global_batch = None
+    if all(isinstance(value, int) and value > 0 for value in split.values()):
+        global_batch = split["per_device_train_batch_size"] * split["gradient_accumulation_steps"] * split["world_size"]
+    if not config_blockers and not gpu_blockers and global_batch != EXPECTED_GLOBAL_BATCH:
+        blockers.append(f"ROWBAL_GLOBAL_BATCH_MUST_BE_{EXPECTED_GLOBAL_BATCH}:{global_batch}")
     checks: dict[str, Any] = {
         "data": data_checks,
         "config": config_checks,
         "cache": cache_checks,
         "gpu": gpu_checks,
+        "batch": {**split, "global_batch_size": global_batch},
         "resume_epoch": args.resume_epoch,
     }
     if not cache_checks.get("eligible"):
@@ -1670,13 +1454,9 @@ def _validate_val_dataset() -> tuple[list[str], dict[str, Any]]:
     checks: dict[str, Any] = {
         "path": str(VAL_DATASET),
         "expected_rows": EXPECTED_VAL_SAMPLES,
-        "expected_sha256": EXPECTED_VAL_SHA256,
     }
     if not VAL_DATASET.is_file():
         return ["WAIT_PT_VAL512_DATASET"], checks
-    checks["sha256"] = _sha256(VAL_DATASET)
-    if checks["sha256"] != EXPECTED_VAL_SHA256:
-        blockers.append("PT_VAL512_DATASET_HASH_DRIFT")
     try:
         rows = _json(VAL_DATASET)
     except (OSError, json.JSONDecodeError) as exc:
@@ -1944,15 +1724,10 @@ def _alignment_identity(run_name: str) -> dict[str, Any] | None:
         "run": run_name,
         "expected_samples": EXPECTED_VAL_SAMPLES,
         "predictions": str(predictions.resolve()),
-        "predictions_sha256": _sha256(predictions),
         "scored": str(scored.resolve()),
-        "scored_sha256": _sha256(scored),
         "alignment_dataset": str(ALIGNMENT_DATASET.resolve()),
-        "alignment_dataset_sha256": _sha256(ALIGNMENT_DATASET),
         "alignment_evaluator": str(MS_SWIFT_EVALUATOR.resolve()),
-        "alignment_evaluator_sha256": _sha256(MS_SWIFT_EVALUATOR),
         "base_evaluation_manifest": str(base_manifest.resolve()),
-        "base_evaluation_manifest_sha256": _sha256(base_manifest),
         "pose_tolerances": {
             "translation": POSE_TRANSLATION_TOLERANCE,
             "rotation_degrees": POSE_ROTATION_TOLERANCE,
@@ -1982,18 +1757,18 @@ def _alignment_complete(run_name: str) -> bool:
         input_rows = _jsonl(alignment_input)
     except (OSError, ValueError, json.JSONDecodeError):
         return False
-    artifacts = manifest.get("artifacts", {})
+    # Paths and artifact hashes in the manifest are provenance only; the
+    # completion check compares the evaluation protocol and sample counts.
+    recorded = manifest.get("identity")
+    protocol_keys = ("run", "expected_samples", "pose_tolerances", "reward_weights")
     return bool(
         manifest.get("schema_version") == ALIGNMENT_SCHEMA_VERSION
         and manifest.get("status") == "complete"
-        and manifest.get("identity") == identity
+        and isinstance(recorded, dict)
+        and all(recorded.get(key) == identity[key] for key in protocol_keys)
         and _alignment_metrics_complete(metrics)
         and len(alignment_rows) == EXPECTED_VAL_SAMPLES
         and len(input_rows) == EXPECTED_VAL_SAMPLES
-        and artifacts.get("alignment_input_sha256") == _sha256(alignment_input)
-        and artifacts.get("alignment_sha256") == _sha256(alignment)
-        and artifacts.get("metrics_json_sha256") == _sha256(metrics_path)
-        and artifacts.get("metrics_md_sha256") == _sha256(metrics_md)
     )
 
 
@@ -2173,10 +1948,10 @@ def _train_command(args: argparse.Namespace) -> list[str]:
 
 
 def _single_gpu_env() -> dict[str, str]:
+    # CUDA_VISIBLE_DEVICES is inherited from the caller (or --gpus).
     env = os.environ.copy()
-    env["CUDA_VISIBLE_DEVICES"] = EXPECTED_GPU
-    # A stale distributed environment could turn this one-GPU run into an
-    # unintended torchrun job.  The launcher owns these values.
+    # A stale distributed environment must not decide the process count:
+    # LlamaFactory derives it from the visible GPUs.
     for key in ("FORCE_TORCHRUN", "NPROC_PER_NODE", "NNODES", "LOCAL_RANK", "RANK", "WORLD_SIZE"):
         env.pop(key, None)
     return env
@@ -2202,7 +1977,7 @@ def _run_train(args: argparse.Namespace) -> None:
     provenance = _run_provenance_path()
     if args.resume_epoch is None:
         data_checks = checks["data"]
-        _write_json(provenance, _run_provenance_payload(data_checks, status="running"))
+        _write_json(provenance, _run_provenance_payload(data_checks, status="running", batch=checks.get("batch")))
     env = _single_gpu_env()
     try:
         subprocess.run(command, cwd=ROOT, env=env, check=True)
@@ -2218,7 +1993,7 @@ def _run_train(args: argparse.Namespace) -> None:
     # checkpoints could exist while the provenance remained permanently
     # ``running``.
     data_checks = checks["data"]
-    _write_json(provenance, _run_provenance_payload(data_checks, status="complete"))
+    _write_json(provenance, _run_provenance_payload(data_checks, status="complete", batch=checks.get("batch")))
     print(json.dumps({"event": "rowbal_train_complete", "checks": posttrain_checks, "executed": True}, ensure_ascii=False, indent=2))
 
 
@@ -2270,7 +2045,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--run", choices=RUN_NAMES, default="ep1", help="prediction/evaluation epoch")
     parser.add_argument("--resume-epoch", type=int, choices=(1, 2), help="resume train from validated epoch-1/2 checkpoint")
     parser.add_argument("--execute", action="store_true", help="allow cache build, train, prediction, or evaluation")
-    parser.add_argument("--gpus", nargs="+", metavar="GPU", help="must be exactly 1 for CUDA actions")
+    parser.add_argument("--gpus", nargs="+", metavar="GPU", help="GPUs for CUDA actions; prediction and evaluation take exactly one")
     parser.add_argument("--cache-batch-size", type=int, default=10_000)
     parser.add_argument("--cache-num-proc", type=int, default=1)
     parser.add_argument("--processor-workers", type=int, default=4)

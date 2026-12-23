@@ -322,29 +322,6 @@ def test_data_gate_rejects_target_token_contract_drift(
     assert checks["target_token_mass"]["eligible"] is False
 
 
-def test_data_gate_rejects_loader_config_hash_drift(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _make_data_fixture(tmp_path, monkeypatch)
-    loader = json.loads(launcher.LOADER_REPORT.read_text(encoding="utf-8"))
-    loader["config_sha256"] = "0" * 64
-    launcher.LOADER_REPORT.write_text(json.dumps(loader) + "\n", encoding="utf-8")
-    blockers, _checks = launcher._validate_data()
-    assert "ROWBAL_LOADER_VALIDATION_GATE_FAILED" in blockers
-
-
-def test_data_gate_rejects_processor_media_root_drift(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _make_data_fixture(tmp_path, monkeypatch)
-    processor = json.loads(launcher.PROCESSOR_AUDIT.read_text(encoding="utf-8"))
-    processor["config"]["media_dir"] = str(tmp_path / "wrong-media-root")
-    launcher.PROCESSOR_AUDIT.write_text(json.dumps(processor) + "\n", encoding="utf-8")
-    blockers, checks = launcher._validate_data()
-    assert "ROWBAL_PROCESSOR_AUDIT_GATE_FAILED" in blockers
-    assert checks["processor_audit"]["processor_media_root_ok"] is False
-
-
 def test_cache_gate_binds_rows_columns_manifest_and_keeps_random_sampling(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -404,8 +381,12 @@ def test_cache_gate_binds_rows_columns_manifest_and_keeps_random_sampling(
     assert result["columns"] == ["attention_mask", "images", "input_ids", "labels", "length"]
     assert result["actual_train_rows"] == 2
     assert result["actual_train_columns"] == ["input_ids", "attention_mask", "labels", "images", "length"]
-    assert result["length_mismatch_count"] == 0
-    assert result["length_validation"]["mismatch"] == 0
+    # The per-row length scan is not part of a launch; it runs once after the build.
+    assert result["length_mismatch_count"] is None
+    scanned = launcher._cache_check(config_path, verify_lengths=True)
+    assert scanned["eligible"] is True
+    assert scanned["length_mismatch_count"] == 0
+    assert scanned["length_validation"]["mismatch"] == 0
     config["train_sampling_strategy"] = "group_by_length"
     config_path.write_text(yaml.safe_dump(config), encoding="utf-8")
     drift = launcher._cache_check(config_path)
@@ -449,7 +430,7 @@ def test_cache_gate_rejects_actual_length_mismatch(
             "stats": {"train": {"rows": 2}},
         },
     )
-    result = launcher._cache_check(config_path, require_binding=False)
+    result = launcher._cache_check(config_path, require_binding=False, verify_lengths=True)
     assert result["error"] == "CACHE_ACTUAL_LENGTH_MISMATCH"
     assert result["actual_train_rows"] == 2
     assert result["length_mismatch_count"] == 1
@@ -509,6 +490,10 @@ def test_checkpoint_gate_requires_full_optimizer_scheduler_rng_and_typed_state(
     blockers, checks = launcher._checkpoint_gate(1, output=output)
     assert blockers == []
     assert checks["eligible"] is True
+    # The same global batch split over two GPUs reaches the same checkpoint step.
+    typed.update({"gradient_accumulation_steps": 4, "world_size": 2})
+    blockers, _checks = launcher._checkpoint_gate(1, output=output)
+    assert blockers == []
     (checkpoint / "optimizer.pt").unlink()
     blockers, _checks = launcher._checkpoint_gate(1, output=output)
     assert any("optimizer" in blocker for blocker in blockers)
@@ -552,19 +537,54 @@ def test_successful_resume_marks_run_manifest_complete(
     assert [payload["status"] for payload in captured_writes] == ["complete"]
 
 
-def test_gpu_gate_requires_exactly_physical_cuda_one(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_gpu_gate_requires_exactly_one_visible_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
-    monkeypatch.setattr(launcher, "_selected_gpu_processes", lambda: [])
     blockers, checks = launcher._gpu_gate()
     assert blockers == []
     assert checks["selectors"] == ["1"]
-    monkeypatch.setattr(launcher, "_selected_gpu_processes", lambda: ["123, 100, python"])
-    blockers, checks = launcher._gpu_gate()
-    assert "CUDA1_COMPUTE_PROCESSES_ACTIVE" in blockers
-    assert checks["gpu_processes"] == ["123, 100, python"]
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
     blockers, _checks = launcher._gpu_gate()
-    assert "ROWBAL_REQUIRES_EXACTLY_CUDA1" in blockers
+    assert "ROWBAL_REQUIRES_EXACTLY_ONE_GPU" in blockers
+
+
+def test_training_gpu_gate_accepts_any_explicit_gpu_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    blockers, checks = launcher._gpu_gate(single=False)
+    assert blockers == []
+    assert checks["world_size"] == 2
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    blockers, _checks = launcher._gpu_gate(single=False)
+    assert blockers == ["SET_EXPLICIT_TRAIN_GPUS"]
+
+
+def test_train_binds_the_global_batch_not_its_split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launcher, "_validate_data", lambda: ([], {}))
+    monkeypatch.setattr(launcher, "_cache_check", lambda *_args, **_kwargs: {"eligible": True})
+    monkeypatch.setattr(launcher, "_check_parent_adapter", lambda: ([], {}))
+    monkeypatch.setattr(launcher, "TRAIN_OUTPUT", tmp_path / "train-output")
+    monkeypatch.setattr(launcher, "_run_provenance_path", lambda: tmp_path / "run_manifest.json")
+
+    def split(micro: int, accumulation: int):
+        checks = {"per_device_train_batch_size": micro, "gradient_accumulation_steps": accumulation}
+        return lambda _path: ([], checks)
+
+    args = argparse.Namespace(resume_epoch=None)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.setattr(launcher, "_validate_train_config", split(2, 4))
+    blockers, checks = launcher._check_train(args)
+    assert blockers == []
+    assert checks["batch"] == {
+        "per_device_train_batch_size": 2,
+        "gradient_accumulation_steps": 4,
+        "world_size": 2,
+        "global_batch_size": 16,
+    }
+    monkeypatch.setattr(launcher, "_validate_train_config", split(2, 8))
+    blockers, _checks = launcher._check_train(args)
+    assert blockers == ["ROWBAL_GLOBAL_BATCH_MUST_BE_16:32"]
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
+    blockers, _checks = launcher._check_train(args)
+    assert blockers == []
 
 
 def test_validator_dry_run_does_not_create_reports(

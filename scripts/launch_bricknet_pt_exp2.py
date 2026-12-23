@@ -47,8 +47,8 @@ _TEXT8M_CONTRACT_SPEC.loader.exec_module(_text8m_contract)
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BRICKNET_ROOT = Path("/home/jiahao/task/BrickNet")
-BRICKNET_PYTHON = Path("/home/jiahao/miniconda3/envs/bricknet/bin/python")
+BRICKNET_ROOT = ROOT.parent / "BrickNet"
+BRICKNET_PYTHON = Path.home() / "miniconda3/envs/bricknet/bin/python"
 CONFIG_ROOT = ROOT / "examples/train_lora"
 SAVE_ROOT = ROOT / "saves/Qwen3.5-0.8B-Thinking/lora"
 DATA_ROOT = ROOT / "data/bricknet_pt_exp2"
@@ -71,14 +71,13 @@ LENGTH_CACHE_BUILDER = ROOT / "scripts/build_tokenized_cache_with_length.py"
 DEFAULT_CACHE_BATCH_SIZE = 10_000
 DEFAULT_CACHE_NUM_PROC = 4
 
-# The root filesystem on the training host is intentionally small.  Keep the
-# complete text8m runtime (including temporary files created by datasets and
-# the model stack) on the data disk.  These are fixed, non-secret paths so
-# they are safe to show in the read-only launcher report.
-TEXT8M_DATA_DISK_ROOT = Path("/data/jiahao")
-TEXT8M_HF_CACHE_ROOT = TEXT8M_DATA_DISK_ROOT / ".cache/huggingface"
-TEXT8M_XDG_CACHE_ROOT = TEXT8M_DATA_DISK_ROOT / ".cache"
-TEXT8M_TMP_ROOT = TEXT8M_DATA_DISK_ROOT / "tmp/pt-exp2-text8m"
+# Caches and temporary files of the text8m runtime.  The default root is the
+# home directory, where the Qwen3.5-0.8B snapshot is cached; set
+# TEXT8M_RUNTIME_ROOT to keep them on another disk.
+TEXT8M_RUNTIME_ROOT = Path(os.environ.get("TEXT8M_RUNTIME_ROOT") or Path.home())
+TEXT8M_HF_CACHE_ROOT = TEXT8M_RUNTIME_ROOT / ".cache/huggingface"
+TEXT8M_XDG_CACHE_ROOT = TEXT8M_RUNTIME_ROOT / ".cache"
+TEXT8M_TMP_ROOT = TEXT8M_RUNTIME_ROOT / "tmp/pt-exp2-text8m"
 TEXT8M_RUNTIME_PATHS = {
     "HF_HOME": TEXT8M_HF_CACHE_ROOT,
     "HF_HUB_CACHE": TEXT8M_HF_CACHE_ROOT / "hub",
@@ -165,7 +164,7 @@ RUNS: dict[str, Run] = {
         "qwen35_08b_bricknet_stage2_exp4_4_nonthinking_control_10k_pt_exp2.yaml",
         "train_exp4_4_qwen35_08b_PT_exp2_stage2_nonthinking_control_10k_ep3_bs1_gbs16_lora64_len16384",
         "downstream",
-        dataset="/home/jiahao/task/LlamaFactory/data/bricknet_stage2/10k/BrickNet-Stage2-NonThinking-Control.jsonl",
+        dataset=str(ROOT / "data/bricknet_stage2/10k/BrickNet-Stage2-NonThinking-Control.jsonl"),
         eval_name="eval_exp4_4_PT_exp2_nonthinking_control_10k_val512_in16384_out16384_p95_t1_k20",
     ),
     "exp4_5": Run(
@@ -173,7 +172,7 @@ RUNS: dict[str, Run] = {
         "train_exp4_5_qwen35_08b_PT_exp2_stage2_nonthinking_control_50k_ep3_bs1_gbs16_lora64_len16384",
         "downstream",
         prerequisite="exp4_4",
-        dataset="/home/jiahao/task/LlamaFactory/data/bricknet_stage2/50k/BrickNet-Stage2-NonThinking-Control.jsonl",
+        dataset=str(ROOT / "data/bricknet_stage2/50k/BrickNet-Stage2-NonThinking-Control.jsonl"),
         eval_name="eval_exp4_5_PT_exp2_nonthinking_control_50k_val512_in16384_out16384_p95_t1_k20",
     ),
     "exp4_6": Run(
@@ -181,7 +180,10 @@ RUNS: dict[str, Run] = {
         "train_exp4_6_qwen35_08b_PT_exp2_stage2_nonthinking_control_all66456_ep3_bs1_gbs16_lora64_len16384",
         "downstream",
         prerequisite="exp4_5",
-        dataset="/home/jiahao/task/BrickNet/outputs_preprocess/BrickNet-MM-Reasoning/datasets/BrickNet-MM-NonThinking-Control.jsonl",
+        dataset=str(
+            BRICKNET_ROOT
+            / "outputs_preprocess/BrickNet-MM-Reasoning/datasets/BrickNet-MM-NonThinking-Control.jsonl"
+        ),
         eval_name="eval_exp4_6_PT_exp2_nonthinking_control_all66456_val512_in16384_out16384_p95_t1_k20",
     ),
 }
@@ -319,37 +321,34 @@ def _target_modules_check(
 
 
 def _strict_file_check(path: Path) -> dict[str, Any]:
-    """Describe one path without following symlinks for completion gates."""
+    """Describe one required file for completion gates."""
     try:
-        metadata = path.lstat()
+        metadata = path.stat()
     except OSError:
         return {
             "path": str(path),
             "exists": False,
-            "symlink": False,
             "regular_file": False,
             "size": None,
             "nonempty": False,
             "eligible": False,
         }
 
-    symlink = stat.S_ISLNK(metadata.st_mode)
     regular_file = stat.S_ISREG(metadata.st_mode)
     size = metadata.st_size if regular_file else None
     nonempty = regular_file and size > 0
     return {
         "path": str(path),
         "exists": True,
-        "symlink": symlink,
         "regular_file": regular_file,
         "size": size,
         "nonempty": nonempty,
-        "eligible": regular_file and not symlink and nonempty,
+        "eligible": regular_file and nonempty,
     }
 
 
 def _strict_json_object(path: Path) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """Read a non-symlink, non-empty regular JSON object and its file check."""
+    """Read a non-empty regular JSON object and its file check."""
     file_check = _strict_file_check(path)
     value: dict[str, Any] | None = None
     parse_error: str | None = None
@@ -381,12 +380,7 @@ def _finite_number(value: Any) -> bool:
 
 def _text8m_completion_check(path: Path, config_path: Path | None = None) -> dict[str, Any]:
     """Validate the semantic 250k endpoint, not just PEFT file presence."""
-    try:
-        output_metadata = path.lstat()
-    except OSError:
-        output_metadata = None
-    output_is_symlink = bool(output_metadata and stat.S_ISLNK(output_metadata.st_mode))
-    output_is_directory = bool(output_metadata and stat.S_ISDIR(output_metadata.st_mode))
+    output_is_directory = path.is_dir()
 
     adapter_config_path = path / "adapter_config.json"
     adapter_config, adapter_config_file = _strict_json_object(adapter_config_path)
@@ -430,10 +424,8 @@ def _text8m_completion_check(path: Path, config_path: Path | None = None) -> dic
     checks = {
         "path": str(path),
         "output_directory": {
-            "exists": output_metadata is not None,
-            "symlink": output_is_symlink,
-            "real_directory": output_is_directory and not output_is_symlink,
-            "eligible": output_is_directory and not output_is_symlink,
+            "exists": path.exists(),
+            "eligible": output_is_directory,
         },
         "adapter_config": {
             **adapter_config_file,
@@ -453,7 +445,7 @@ def _text8m_completion_check(path: Path, config_path: Path | None = None) -> dic
             "present": bool(present_weight_files),
             "files": present_weight_files,
             "eligible_files": eligible_weight_files,
-            "exactly_one_non_symlink_nonempty_file": adapter_weights_ok,
+            "exactly_one_nonempty_file": adapter_weights_ok,
             "eligible": adapter_weights_ok,
         },
         "trainer_state": {
@@ -568,14 +560,12 @@ def _text8m_output_contract_check(config_path: Path, output: Path) -> tuple[dict
 
 def _resume_state_file_check(path: Path) -> dict[str, Any]:
     exists = path.is_file()
-    symlink = path.is_symlink()
     size = path.stat().st_size if exists else None
     return {
         "path": str(path),
         "exists": exists,
-        "symlink": symlink,
         "size": size,
-        "eligible": bool(exists and not symlink and size is not None and size > 0),
+        "eligible": bool(exists and size is not None and size > 0),
     }
 
 
@@ -615,37 +605,13 @@ def _text8m_resume_checkpoint_check(
         blockers.append("TEXT8M_RESUME_CHECKPOINT_STEP_OUT_OF_RANGE")
 
     output_is_dir = expected_output.is_dir()
-    output_is_symlink = expected_output.is_symlink()
     checkpoint_is_dir = requested.is_dir()
-    checkpoint_is_symlink = requested.is_symlink()
-    checks["output_directory"] = {
-        "exists": output_is_dir,
-        "symlink": output_is_symlink,
-    }
-    checks["checkpoint_directory"] = {
-        "exists": checkpoint_is_dir,
-        "symlink": checkpoint_is_symlink,
-    }
+    checks["output_directory"] = {"exists": output_is_dir}
+    checks["checkpoint_directory"] = {"exists": checkpoint_is_dir}
     if not output_is_dir:
         blockers.append("TEXT8M_RESUME_OUTPUT_MISSING")
-    elif output_is_symlink:
-        blockers.append("TEXT8M_RESUME_OUTPUT_SYMLINK_FORBIDDEN")
     if not checkpoint_is_dir:
         blockers.append("TEXT8M_RESUME_CHECKPOINT_MISSING")
-    elif checkpoint_is_symlink:
-        blockers.append("TEXT8M_RESUME_CHECKPOINT_SYMLINK_FORBIDDEN")
-
-    # Resolve only after rejecting symlinked roots.  This second containment
-    # check catches a direct-looking path whose ancestors escape the run root.
-    resolved_contained = False
-    if output_is_dir and checkpoint_is_dir and not output_is_symlink and not checkpoint_is_symlink:
-        try:
-            resolved_contained = requested.resolve(strict=True).parent == expected_output.resolve(strict=True)
-        except OSError:
-            resolved_contained = False
-    checks["resolved_direct_checkpoint_child"] = resolved_contained
-    if checkpoint_is_dir and not resolved_contained:
-        blockers.append("TEXT8M_RESUME_CHECKPOINT_RESOLVES_OUTSIDE_OUTPUT")
 
     if not checkpoint_is_dir:
         checks["eligible"] = False
@@ -656,7 +622,7 @@ def _text8m_resume_checkpoint_check(
         name: _resume_state_file_check(requested / name) for name in ("adapter_model.safetensors", "adapter_model.bin")
     }
     present_adapter_weights = [
-        name for name, item in adapter_weight_candidates.items() if item["exists"] or item["symlink"]
+        name for name, item in adapter_weight_candidates.items() if item["exists"]
     ]
     eligible_adapter_weights = [name for name, item in adapter_weight_candidates.items() if item["eligible"]]
     state_files["adapter_weights"] = {
@@ -733,7 +699,7 @@ def _text8m_resume_checkpoint_check(
         expected_rng_names = []
         blockers.append("TEXT8M_RESUME_WORLD_SIZE_UNSUPPORTED")
     actual_rng_names = sorted(
-        path.name for path in requested.glob("rng_state*.pth") if path.is_file() or path.is_symlink()
+        path.name for path in requested.glob("rng_state*.pth") if path.is_file()
     )
     rng_files = {name: _resume_state_file_check(requested / name) for name in expected_rng_names}
     rng_ok = bool(
@@ -841,97 +807,26 @@ def _load_length_cache_builder() -> Any:
     return module
 
 
-def _path_is_within(path: Path, root: Path) -> bool:
-    """Return whether *path* is contained by *root*, including root itself."""
-    try:
-        path.relative_to(root)
-    except ValueError:
-        return False
-    return True
-
-
 def _text8m_runtime_env(*, create: bool = False) -> tuple[dict[str, str], dict[str, Any]]:
-    """Build the text8m environment and optionally create its data-disk dirs.
+    """Build the text8m environment and optionally create its directories.
 
     The non-creating path is used while producing the default dry-run report.
-    It only resolves/stat-checks the fixed paths.  The creating path is called
-    after all launch blockers have cleared, creates the directories, then
-    resolves them again to catch a symlink/race that would redirect writes.
+    The creating path is called after all launch blockers have cleared.
     """
-    data_root = TEXT8M_DATA_DISK_ROOT.resolve(strict=False)
-    data_mount = Path("/data").resolve(strict=False)
-    configured_paths = {key: Path(value) for key, value in TEXT8M_RUNTIME_PATHS.items()}
-
-    def inspect_paths() -> tuple[dict[str, Path], dict[str, dict[str, Any]], list[str]]:
-        resolved_paths: dict[str, Path] = {}
-        path_checks: dict[str, dict[str, Any]] = {}
-        blockers: list[str] = []
-        for key, configured in configured_paths.items():
-            try:
-                resolved = configured.expanduser().resolve(strict=False)
-                resolve_error = None
-            except (OSError, RuntimeError) as exc:
-                resolved = configured
-                resolve_error = type(exc).__name__
-            resolved_paths[key] = resolved
-            under_data = _path_is_within(resolved, data_root)
-            under_mount = _path_is_within(resolved, data_mount)
-            is_directory = configured.is_dir()
-            check = {
-                "configured": str(configured),
-                "resolved": str(resolved),
-                "under_data_disk": under_data,
-                "under_data_mount": under_mount,
-                "exists": configured.exists(),
-                "directory": is_directory,
-                "resolve_error": resolve_error,
-                "eligible": resolve_error is None and under_data and under_mount,
-            }
-            path_checks[key] = check
-            if not check["eligible"]:
-                blockers.append(f"TEXT8M_RUNTIME_PATH_INVALID:{key}")
-        return resolved_paths, path_checks, blockers
-
-    resolved_paths, path_checks, blockers = inspect_paths()
-    checks: dict[str, Any] = {
-        "eligible": not blockers,
-        "created": False,
-        "data_disk_root": str(data_root),
-        "data_mount": str(data_mount),
-        "paths": path_checks,
-        "effective_env": {
-            **{key: str(value) for key, value in configured_paths.items()},
-            **TEXT8M_RUNTIME_FLAGS,
-        },
-        "blockers": blockers,
-    }
-    if blockers:
-        if create:
-            raise RuntimeError(f"text8m runtime paths are unsafe: {blockers}")
-        return os.environ.copy(), checks
-
-    if create:
-        # Resolve and validate before every write.  Deduplicating the paths
-        # avoids redundant mkdir calls for HF_HOME and its subdirectories.
-        for path in dict.fromkeys(resolved_paths.values()):
-            path.mkdir(parents=True, exist_ok=True)
-        resolved_paths, post_create_paths, post_create_blockers = inspect_paths()
-        checks["post_create_paths"] = post_create_paths
-        checks["created"] = True
-        checks["eligible"] = not post_create_blockers
-        checks["blockers"] = post_create_blockers
-        if post_create_blockers:
-            raise RuntimeError(f"text8m runtime paths changed after mkdir: {post_create_blockers}")
-
-    # Use the verified, canonical paths for child processes.  In the current
-    # layout these equal the configured paths; canonicalizing also prevents a
-    # benign in-data symlink from making later checks ambiguous.
-    child_env = os.environ.copy()
-    child_env.update({key: str(resolved_paths[key]) for key in configured_paths})
-    child_env.update(TEXT8M_RUNTIME_FLAGS)
-    checks["effective_env"] = {
-        **{key: child_env[key] for key in configured_paths},
+    effective_env = {
+        **{key: str(value) for key, value in TEXT8M_RUNTIME_PATHS.items()},
         **TEXT8M_RUNTIME_FLAGS,
+    }
+    if create:
+        for path in dict.fromkeys(TEXT8M_RUNTIME_PATHS.values()):
+            Path(path).mkdir(parents=True, exist_ok=True)
+    child_env = os.environ.copy()
+    child_env.update(effective_env)
+    checks: dict[str, Any] = {
+        "eligible": True,
+        "created": create,
+        "effective_env": effective_env,
+        "blockers": [],
     }
     return child_env, checks
 
@@ -1390,9 +1285,9 @@ def _run_train_or_predict(args: argparse.Namespace) -> None:
         raise SystemExit("PT-exp2 launch blocked; resolve the reported gates first")
     if text8m_train:
         # Directory creation is intentionally after the blocker gate.  The
-        # helper revalidates every resolved path after mkdir and returns the
-        # exact environment that is then shared with cache construction and
-        # training (apart from cache-builder removal of DDP-only variables).
+        # helper returns the environment that is then shared with cache
+        # construction and training (apart from cache-builder removal of
+        # DDP-only variables).
         runtime_env, runtime_checks = _text8m_runtime_env(create=True)
         runtime_env.update(launch_env)
         checks["text8m_runtime_env"] = runtime_checks

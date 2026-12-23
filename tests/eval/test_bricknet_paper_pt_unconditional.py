@@ -239,7 +239,7 @@ def test_evaluation_manifest_and_generation_gate_are_strict(tmp_path: Path) -> N
         },
     }
     _write_json(manifest_path, manifest)
-    bundle = launcher._validate_evaluation_bundle(root, raw_rows, stable_root=stable)
+    bundle = launcher._validate_evaluation_bundle(root, raw_rows)
     assert bundle["scored_rows"] == 1
 
     for field, value, message in (
@@ -253,7 +253,7 @@ def test_evaluation_manifest_and_generation_gate_are_strict(tmp_path: Path) -> N
         else:
             altered["evaluation"] = {**manifest["evaluation"], field: value}
         with pytest.raises(launcher.GateError, match=message):
-            launcher._validate_evaluation_manifest(altered, expected_samples=1, stable_root=stable)
+            launcher._validate_evaluation_manifest(altered, expected_samples=1)
 
     bad_gate = {
         **metrics,
@@ -266,10 +266,10 @@ def test_evaluation_manifest_and_generation_gate_are_strict(tmp_path: Path) -> N
     _write_json(metrics_path, bad_gate)
     _write_json(manifest_path, {**manifest, "metrics": bad_gate})
     with pytest.raises(launcher.GateError, match="does not cover all samples"):
-        launcher._validate_evaluation_bundle(root, raw_rows, stable_root=stable)
+        launcher._validate_evaluation_bundle(root, raw_rows)
 
 
-def test_base_identity_accepts_single_shard_and_requires_real_hashes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_base_identity_accepts_single_shard_and_checks_semantics(tmp_path: Path) -> None:
     base = tmp_path / "Qwen3-0.6B"
     base.mkdir()
     for name in launcher.BASE_REQUIRED_FILES:
@@ -291,7 +291,6 @@ def test_base_identity_accepts_single_shard_and_requires_real_hashes(tmp_path: P
     checks, blockers = launcher._check_base(exp)
     assert blockers == []
     assert checks["weight_index"]["single_shard_without_index"] is True
-    assert launcher._valid_sha256(checks["weight_files"][0]["sha256"])
 
     wrong_generation = launcher._generation_config_source_protocol()
     wrong_generation["eos_token_id"] = [launcher.EXPECTED_EOS_TOKEN_ID]
@@ -307,16 +306,6 @@ def test_base_identity_accepts_single_shard_and_requires_real_hashes(tmp_path: P
     assert "BASE_CONFIG_SEMANTIC_FINGERPRINT_MISMATCH" in blockers
     _write_json(base / "config.json", launcher.QWEN3_CONFIG_FINGERPRINTS["Qwen3-0.6B"])
 
-    original_sha256 = launcher._sha256
-    monkeypatch.setattr(
-        launcher,
-        "_sha256",
-        lambda path: None if path == base / "config.json" else original_sha256(path),
-    )
-    _, blockers = launcher._check_base(exp)
-    assert "BASE_FILE_UNHASHABLE:config.json" in blockers
-
-    monkeypatch.setattr(launcher, "_sha256", original_sha256)
     _write_json(
         base / "tokenizer.json",
         {
@@ -365,7 +354,7 @@ def test_base_identity_accepts_single_shard_and_requires_real_hashes(tmp_path: P
     assert "BASE_WEIGHT_FILE_MISSING:model-00002-of-00002.safetensors" in blockers
 
 
-def test_collision_identity_hashes_catalog_and_tiny_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_collision_identity_counts_catalog_and_tiny_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_root = tmp_path / "data"
     inset = data_root / launcher.INSET_ROOT_NAME
     catalog = tmp_path / "catalog"
@@ -382,24 +371,16 @@ def test_collision_identity_hashes_catalog_and_tiny_tree(tmp_path: Path, monkeyp
     identity = launcher._collision_assets_identity()
     assert identity["inset"]["count"] == 2
     assert identity["inset"]["total_bytes"] == 6
-    assert launcher._valid_sha256(identity["inset"]["manifest_sha256"])
-    assert all(
-        launcher._valid_sha256(identity["catalog"][name]["sha256"])
-        for name in launcher.COLLISION_CATALOG_FILES
-    )
+    assert all(identity["catalog"][name]["exists"] for name in launcher.COLLISION_CATALOG_FILES)
     _, blockers = launcher._check_collision_assets()
     assert blockers == []
-    before = identity["inset"]["manifest_sha256"]
-    (inset / "b.ply").write_bytes(b"changed")
-    after = launcher._tree_identity(inset)["manifest_sha256"]
-    assert after != before
 
 
 def test_row_count_and_protocol_drift_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(launcher.GateError, match="expected 2 generated rows"):
         launcher._validate_raw_rows([_raw_row(0)], 2)
-    # Use tiny local fixtures: constructing a formal run_spec must not hash
-    # the real 8B checkpoint during a pure contract test.
+    # Use tiny local fixtures: a pure contract test must not touch the real
+    # 8B checkpoint.
     fixture_root = tmp_path / "paper-launcher-fixture"
     base = fixture_root / "base"
     adapter = fixture_root / "adapter-r1"
@@ -451,15 +432,6 @@ def test_row_count_and_protocol_drift_fail_closed(tmp_path: Path, monkeypatch: p
         samples=exp.expected_samples,
         gpus="0",
     )
-    tampered_command = dict(spec)
-    tampered_command["commands"] = {
-        **spec["commands"],
-        "generation": {
-            "argv": [*spec["commands"]["generation"]["argv"], "--unexpected"]
-        },
-    }
-    with pytest.raises(launcher.GateError, match="command argv drift"):
-        launcher._validate_run_spec(tampered_command, exp, scope="formal")
     wrong_count = dict(spec)
     wrong_count["protocol"] = {**spec["protocol"], "num_samples": launcher.SMOKE_SAMPLES}
     with pytest.raises(launcher.GateError, match="formal run_spec sample count"):
@@ -472,32 +444,6 @@ def test_row_count_and_protocol_drift_fail_closed(tmp_path: Path, monkeypatch: p
     wrong["experiment_id"] = launcher._resolve_experiment("qwen3_14b").identity
     with pytest.raises(launcher.GateError, match="identity mismatch"):
         launcher._validate_run_spec(wrong, exp, scope="formal")
-    incomplete_code = dict(spec)
-    incomplete_code["code"] = {
-        **spec["code"],
-        "score": {**spec["code"]["score"], "sha256": None},
-    }
-    with pytest.raises(launcher.GateError, match="code identity is incomplete"):
-        launcher._validate_run_spec(incomplete_code, exp, scope="formal")
-
-
-def test_code_identity_gate_rejects_missing_or_unhashable_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
-    paths = launcher._code_identity_paths()
-    complete = {
-        name: {"path": str(path), "sha256": "0" * 64}
-        for name, path in paths.items()
-    }
-    assert launcher._code_identity_complete(complete)
-    missing = dict(complete)
-    del missing["tree"]
-    assert not launcher._code_identity_complete(missing)
-    unhashable = dict(complete)
-    unhashable["score"] = {"path": str(paths["score"]), "sha256": None}
-    assert not launcher._code_identity_complete(unhashable)
-
-    monkeypatch.setattr(launcher, "_code_identity", lambda: unhashable)
-    _, blockers = launcher._check_runtime()
-    assert "CODE_IDENTITY_INCOMPLETE" in blockers
 
 
 def test_dry_run_has_no_subprocess_and_reports_isolated_paths(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

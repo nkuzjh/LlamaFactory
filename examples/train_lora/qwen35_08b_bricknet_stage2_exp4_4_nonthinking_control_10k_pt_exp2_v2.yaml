@@ -24,7 +24,7 @@ freeze_multi_modal_projector: true
 ### dataset
 dataset: BrickNet-Stage2-NonThinking-Control-10k
 dataset_dir: data
-media_dir: /data/jiahao/task/BrickNet
+media_dir: ../BrickNet
 template: qwen3_5_nothink
 enable_thinking: false
 cutoff_len: 16384

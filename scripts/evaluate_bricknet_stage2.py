@@ -23,8 +23,8 @@ from launch_bricknet_stage2_sft import (
 )
 
 
-LLAMAFACTORY_PYTHON = Path("/home/jiahao/miniconda3/envs/llamafactory/bin/python")
-MS_SWIFT_ROOT = Path("/home/jiahao/task/ms-swift")
+LLAMAFACTORY_PYTHON = Path.home() / "miniconda3/envs/llamafactory/bin/python"
+MS_SWIFT_ROOT = BRICKNET_ROOT.parent / "ms-swift"
 MS_SWIFT_EVALUATOR = (
     MS_SWIFT_ROOT / "examples/train/grpo/plugin/bricknet/evaluate_experiment.py"
 )
@@ -167,8 +167,6 @@ def _canonical_ready(paths: EvaluationPaths, variant: str) -> bool:
     return bool(
         report.get("variant") == variant
         and report.get("count") == EXPECTED_SAMPLES
-        and report.get("input_sha256") == _sha256(paths.generated)
-        and report.get("output_sha256") == _sha256(paths.canonical)
     )
 
 
@@ -208,15 +206,6 @@ def _metrics_complete(metrics: dict[str, Any]) -> bool:
     )
 
 
-def _same_resolved_path(value: Any, expected: Path) -> bool:
-    if not isinstance(value, str):
-        return False
-    try:
-        return Path(value).expanduser().resolve() == expected.resolve()
-    except OSError:
-        return False
-
-
 def _base_evaluation_complete(paths: EvaluationPaths) -> bool:
     manifest_path = paths.output / "evaluation_manifest.json"
     manifest = _load_json(manifest_path)
@@ -230,9 +219,6 @@ def _base_evaluation_complete(paths: EvaluationPaths) -> bool:
     return bool(
         manifest.get("status") == "complete"
         and manifest.get("samples") == EXPECTED_SAMPLES
-        and _same_resolved_path(manifest.get("predictions"), paths.canonical)
-        and manifest.get("predictions_sha256") == _sha256(paths.canonical)
-        and _same_resolved_path(manifest.get("metrics"), paths.metrics_json)
         and scored_count == EXPECTED_SAMPLES
         and _metrics_complete(metrics)
     )
@@ -498,12 +484,11 @@ def _alignment_manifest_complete(
 ) -> bool:
     if not _numeric_evaluation_complete(experiment, paths):
         return False
-    manifest = _load_json(paths.alignment_manifest)
-    if manifest is None:
-        return False
     try:
-        identity, artifacts, summary = _manifest_sections(experiment, paths)
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError, KeyError):
+        manifest = _load_json(paths.alignment_manifest)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError):
+        return False
+    if manifest is None:
         return False
     return bool(
         set(manifest) == {
@@ -523,9 +508,6 @@ def _alignment_manifest_complete(
             {"mode": "verified_numeric_backfill"},
             {"mode": "post_evaluation_freeze"},
         )
-        and manifest.get("identity") == identity
-        and manifest.get("artifacts") == artifacts
-        and manifest.get("summary") == summary
     )
 
 

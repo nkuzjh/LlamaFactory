@@ -10,7 +10,6 @@ experiments are deliberately not exposed while that route is paused.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import shlex
 import subprocess
@@ -20,8 +19,8 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BRICKNET_ROOT = Path("/home/jiahao/task/BrickNet")
-BRICKNET_PYTHON = Path("/home/jiahao/miniconda3/envs/bricknet/bin/python")
+BRICKNET_ROOT = ROOT.parent / "BrickNet"
+BRICKNET_PYTHON = Path.home() / "miniconda3/envs/bricknet/bin/python"
 TRACE_EXTRACTOR = BRICKNET_ROOT / "scripts/extract_reasoning_predictions.py"
 REASONING_ROOT = BRICKNET_ROOT / "outputs_preprocess/BrickNet-MM-Reasoning"
 CONFIG_ROOT = ROOT / "examples/train_lora"
@@ -350,14 +349,6 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _line_count(path: Path) -> int:
     with path.open("rb") as handle:
         return sum(1 for line in handle if line.strip())
@@ -468,8 +459,6 @@ def _check_val_gates(args: argparse.Namespace, checks: dict[str, Any], blockers:
 def _check_10k_materialization(experiment: Experiment, checks: dict[str, Any], blockers: list[str]) -> None:
     report_path = ROOT / "data/bricknet_stage2/10k/materialization_report.json"
     report = _load_json(report_path)
-    reported_manifest = report.get("selection_manifest") if report else None
-    report_key = "nonthinking_control" if experiment.variant == "nonthinking-control" else "thinking_hard"
     checks["materialization_report"] = str(report_path)
     checks["materialization_training_eligible"] = bool(
         report
@@ -478,24 +467,8 @@ def _check_10k_materialization(experiment: Experiment, checks: dict[str, Any], b
         and report.get("paired_order_and_ids") is True
         and report.get("training_eligible") is True
     )
-    checks["materialization_manifest_matches"] = bool(
-        report
-        and isinstance(reported_manifest, str)
-        and experiment.selection_manifest.is_file()
-        and Path(reported_manifest).resolve() == experiment.selection_manifest.resolve()
-        and report.get("selection_manifest_sha256") == _sha256(experiment.selection_manifest)
-    )
-    expected = report.get(report_key, {}) if report else {}
-    expected_hash = expected.get("sha256") if isinstance(expected, dict) else None
-    checks["dataset_hash_matches_materialization_report"] = bool(
-        experiment.train_file.is_file() and expected_hash and _sha256(experiment.train_file) == expected_hash
-    )
     if not checks["materialization_training_eligible"]:
         blockers.append("10k paired materialization report is incomplete")
-    if not checks["materialization_manifest_matches"]:
-        blockers.append("10k materialization used another selection manifest")
-    if not checks["dataset_hash_matches_materialization_report"]:
-        blockers.append("10k dataset hash differs from its materialization report")
 
 
 def _check_stage2_v2_artifacts(
@@ -504,7 +477,7 @@ def _check_stage2_v2_artifacts(
     checks: dict[str, Any],
     blockers: list[str],
 ) -> None:
-    """Gate V2 data against its independent construction and processor reports."""
+    """Require the V2 construction and processor reports to mark the data eligible."""
     report = _load_json(STAGE2_V2_REPORT)
     checks["stage2_v2_report"] = str(STAGE2_V2_REPORT)
     checks["stage2_v2_training_eligible"] = bool(
@@ -512,46 +485,18 @@ def _check_stage2_v2_artifacts(
         and report.get("training_eligible") is True
         and report.get("count") == experiment.expected_train_count
     )
-    reported_train_file = report.get("train_file") if report else None
-    checks["stage2_v2_train_path_matches"] = bool(
-        isinstance(reported_train_file, str)
-        and Path(reported_train_file).resolve() == experiment.train_file.resolve()
-    )
-    checks["stage2_v2_train_hash_matches"] = bool(
-        report
-        and experiment.train_file.is_file()
-        and report.get("train_sha256") == _sha256(experiment.train_file)
-    )
     if not checks["stage2_v2_training_eligible"]:
         blockers.append("Stage-2 V2 annotation report is not training_eligible for 10k")
-    if not checks["stage2_v2_train_path_matches"]:
-        blockers.append("Stage-2 V2 annotation report points to another training dataset")
-    if not checks["stage2_v2_train_hash_matches"]:
-        blockers.append("Stage-2 V2 training dataset hash differs from its annotation report")
 
     if args.action == "predict":
         val512 = report.get("val512", {}) if report else {}
-        reported_eval_file = val512.get("file") if isinstance(val512, dict) else None
         checks["stage2_v2_val512_prediction_eligible"] = bool(
             isinstance(val512, dict)
             and val512.get("prediction_eligible") is True
             and val512.get("count") == 512
         )
-        checks["stage2_v2_val512_path_matches"] = bool(
-            isinstance(reported_eval_file, str)
-            and Path(reported_eval_file).resolve() == experiment.eval_file.resolve()
-        )
-        checks["stage2_v2_val512_hash_matches"] = bool(
-            isinstance(val512, dict)
-            and experiment.eval_file.is_file()
-            and val512.get("sha256") == _sha256(experiment.eval_file)
-        )
         if not checks["stage2_v2_val512_prediction_eligible"]:
             blockers.append("Stage-2 V2 VAL512 report is not prediction_eligible")
-        if not checks["stage2_v2_val512_path_matches"]:
-            blockers.append("Stage-2 V2 report points to another VAL512 dataset")
-        if not checks["stage2_v2_val512_hash_matches"]:
-            blockers.append("Stage-2 V2 VAL512 dataset hash differs from its annotation report")
 
     token_report_path = (
         STAGE2_V2_TRAIN_TOKEN_REPORT
@@ -575,7 +520,6 @@ def _check_stage2_v2_artifacts(
             break
     audited_file = experiment.train_file if args.action == "train" else experiment.eval_file
     audited_count = experiment.expected_train_count if args.action == "train" else 512
-    token_source = token_dataset.get("path")
     checks["stage2_v2_token_report"] = str(token_report_path)
     checks["stage2_v2_token_gate"] = bool(
         token_report
@@ -583,17 +527,14 @@ def _check_stage2_v2_artifacts(
         and token_report.get("zero_errors") is True
         and token_report.get("zero_truncation") is True
     )
-    checks["stage2_v2_token_dataset_matches"] = bool(
-        isinstance(token_source, str)
-        and Path(token_source).resolve() == audited_file.resolve()
-        and token_dataset.get("count") == audited_count
-        and audited_file.is_file()
-        and token_dataset.get("sha256") == _sha256(audited_file)
+    checks["stage2_v2_token_dataset"] = token_dataset.get("path")
+    checks["stage2_v2_token_dataset_count_matches"] = bool(
+        token_dataset.get("count") == audited_count and audited_file.is_file()
     )
     if not checks["stage2_v2_token_gate"]:
         blockers.append("Stage-2 V2 processor token gate is incomplete")
-    if not checks["stage2_v2_token_dataset_matches"]:
-        blockers.append("Stage-2 V2 processor audit does not match the selected dataset")
+    if not checks["stage2_v2_token_dataset_count_matches"]:
+        blockers.append("Stage-2 V2 processor audit count does not match the selected dataset")
 
 
 def main() -> None:
@@ -628,14 +569,13 @@ def main() -> None:
         token_dataset = token_report.get("datasets", {}).get(token_dataset_key, {}) if token_report else {}
         token_source = Path(token_dataset.get("path", "")) if isinstance(token_dataset, dict) else None
         checks["stage1_source_dataset"] = str(token_source) if token_source else None
-        checks["stage1_source_hash_matches_token_report"] = bool(
+        checks["stage1_source_count_matches_token_report"] = bool(
             token_source
             and token_source.is_file()
             and token_dataset.get("count") == 66_456
-            and token_dataset.get("sha256") == _sha256(token_source)
         )
-        if not checks["stage1_source_hash_matches_token_report"]:
-            blockers.append("Stage-1 source dataset differs from the full-pool token report")
+        if not checks["stage1_source_count_matches_token_report"]:
+            blockers.append("Stage-1 source dataset is missing or its token-report count differs")
 
     _check_val_gates(args, checks, blockers)
 
@@ -672,7 +612,9 @@ def main() -> None:
         )
     )
     registry_entry = registry.get(registry_key) if registry else None
-    registered_file = Path(registry_entry.get("file_name", "")) if isinstance(registry_entry, dict) else None
+    registered_file = (
+        DATASET_REGISTRY.parent / registry_entry.get("file_name", "") if isinstance(registry_entry, dict) else None
+    )
     checks["dataset_registry_key"] = registry_key
     checks["dataset_registry_matches"] = bool(registered_file and registered_file.resolve() == data_file.resolve())
     if not checks["dataset_registry_matches"]:

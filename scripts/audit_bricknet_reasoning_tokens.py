@@ -22,9 +22,9 @@ from typing import Any
 from PIL import Image
 
 
-DEFAULT_BRICKNET_ROOT = Path("/home/jiahao/task/BrickNet")
+DEFAULT_BRICKNET_ROOT = Path(__file__).resolve().parents[2] / "BrickNet"
 DEFAULT_MODEL = (
-    Path("/home/jiahao/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B/snapshots")
+    Path.home() / ".cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B/snapshots"
     / "2fc06364715b967f1860aea9cf38778875588b17"
 )
 _STATE: dict[str, Any] = {}

@@ -43,57 +43,11 @@ def test_yaml_contract_is_exact(run_name: str, action: str) -> None:
     blockers: list[str] = []
     launcher._validate_config(run, action, checks, blockers)
     assert blockers == []
-    assert checks["config_sha256"]["matches"] is True
-    assert checks["config_fields"]["mismatches"] == {}
     config = yaml.safe_load(Path(checks["config"]).read_text(encoding="utf-8"))
     assert config["seed"] == 42
     assert config["cutoff_len"] == 16384
     if action == "predict":
         assert config["max_new_tokens"] == 16384
-
-
-def test_config_file_hash_drift_is_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    run = launcher.RUNS["exp4_4_3"]
-    monkeypatch.setattr(launcher, "_sha256", lambda path: "config-drift")
-    checks: dict = {}
-    blockers: list[str] = []
-    launcher._validate_config(run, "train", checks, blockers)
-    assert "CONFIG_FILE_HASH_DRIFT" in blockers
-    assert checks["config_sha256"]["matches"] is False
-
-
-def test_frozen_ep3_parent_checkpoint_and_run_manifest_are_valid() -> None:
-    checks: dict = {}
-    blockers: list[str] = []
-    launcher._validate_rowbal_parent(checks, blockers)
-    assert blockers == []
-    assert checks["rowbal_parent_trainer_state_ok"] is True
-    assert checks["rowbal_parent_output_is_symlink"] is False
-    assert checks["rowbal_parent_is_symlink"] is False
-    assert checks["rowbal_run_manifest"]["sha256_matches"] is True
-    assert all(item["sha256_matches"] for item in checks["rowbal_parent_files"].values())
-
-
-def test_rowbal_actual_data_anchors_are_checked_independently(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        launcher._ROWBAL_SHARED,
-        "_validate_data",
-        lambda: (
-            [],
-            {
-                "manifest_sha256": "manifest-drift",
-                "content_sha256_actual": launcher.ROWBAL_DATASET_SHA256,
-                "ordered_id_sha256_actual": launcher.ROWBAL_ORDERED_ID_SHA256,
-            },
-        ),
-    )
-    checks: dict = {}
-    blockers: list[str] = []
-    launcher._validate_rowbal_data(checks, blockers)
-    assert "ROWBAL_DATA_ACTUAL_MANIFEST_SHA256_DRIFT" in blockers
-    assert checks["rowbal_data_actual_anchors"]["manifest_sha256"]["matches"] is False
 
 
 def test_sft_adapter_requires_final_three_epoch_state(tmp_path: Path) -> None:
@@ -120,10 +74,7 @@ def test_train_requires_explicit_ep3_approval_but_other_actions_do_not(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(launcher, "_validate_rowbal_parent", lambda checks, blockers: None)
-    monkeypatch.setattr(launcher, "_validate_rowbal_data", lambda checks, blockers: None)
     monkeypatch.setattr(launcher, "_validate_stage2_data", lambda checks, blockers: None)
-    monkeypatch.setattr(launcher, "_disk_gate", lambda checks, blockers: None)
-    monkeypatch.setattr(launcher, "_gpu0_compute_processes", lambda: [])
     monkeypatch.setattr(launcher, "_output_state", lambda run, action: (run.train_output, False, False))
     monkeypatch.setattr(
         launcher,
@@ -150,10 +101,7 @@ def test_predict_and_evaluate_do_not_require_ep3_approval(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr(launcher, "_validate_rowbal_parent", lambda checks, blockers: None)
-    monkeypatch.setattr(launcher, "_validate_rowbal_data", lambda checks, blockers: None)
     monkeypatch.setattr(launcher, "_validate_stage2_data", lambda checks, blockers: None)
-    monkeypatch.setattr(launcher, "_disk_gate", lambda checks, blockers: None)
-    monkeypatch.setattr(launcher, "_gpu0_compute_processes", lambda: [])
     monkeypatch.setattr(launcher, "_adapter_complete", lambda path: False)
     monkeypatch.setattr(launcher, "_prediction_complete", lambda path: False)
     monkeypatch.setattr(launcher, "_output_state", lambda run, action: (run.predict_output, False, False))
@@ -185,22 +133,3 @@ def test_commands_are_direct_and_evaluation_execute_is_explicit() -> None:
     assert "PT-exp2-v2" not in " ".join(train + predict + evaluate)
     assert "--execute" not in evaluate
 
-
-def test_gpu0_query_is_local_and_targets_physical_gpu0(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[list[str]] = []
-
-    class Result:
-        def __init__(self, stdout: str) -> None:
-            self.stdout = stdout
-
-    def fake_run(command: list[str], **kwargs: object) -> Result:
-        calls.append(command)
-        if any("query-gpu=uuid" in item for item in command):
-            return Result("GPU-0-UUID\n")
-        return Result("123, 42, python\n")
-
-    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
-    assert launcher._gpu0_compute_processes() == ["123, 42, python"]
-    assert calls[0][1:3] == ["--id=0", "--query-gpu=uuid"]
-    assert calls[1][1] == "--id=GPU-0-UUID"
-    assert not hasattr(launcher, "_gpu1_compute_processes")

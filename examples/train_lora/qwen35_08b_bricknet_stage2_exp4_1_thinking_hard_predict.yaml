@@ -16,7 +16,7 @@ finetuning_type: lora
 ### dataset
 eval_dataset: BrickNet-Stage2-ThinkingHard-VAL512-Eval
 dataset_dir: data
-media_dir: /home/jiahao/task/BrickNet
+media_dir: ../BrickNet
 template: qwen3_5_nothink
 enable_thinking: false
 cutoff_len: 16384

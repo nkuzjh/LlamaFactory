@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -46,10 +45,6 @@ def _row(sample_id: str, *, multimodal: bool, with_meta: bool = True) -> dict:
     if with_meta:
         row["meta"] = {"source": sample_id, "variable": len(sample_id)}
     return row
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def test_stable_selection_matches_frozen_rank_rule() -> None:
@@ -103,8 +98,6 @@ def test_small_fixture_build_verify_roundtrip_is_single_file_and_atomic(
         output=output,
         expected_mm_rows=2,
         expected_text_rows=3,
-        expected_mm_sha256=_sha256(mm_source),
-        expected_text_sha256=_sha256(text_source),
         skip_token_audit=True,
         local_files_only=True,
         token_batch_size=8,

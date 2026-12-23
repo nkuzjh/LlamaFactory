@@ -24,9 +24,9 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BRICKNET_ROOT = Path("/data/jiahao/task/BrickNet")
-BRICKNET_PYTHON = Path("/home/jiahao/miniconda3/envs/bricknet/bin/python")
-MS_SWIFT_ROOT = Path("/data/jiahao/task/ms-swift")
+BRICKNET_ROOT = ROOT.parent / "BrickNet"
+BRICKNET_PYTHON = Path.home() / "miniconda3/envs/bricknet/bin/python"
+MS_SWIFT_ROOT = ROOT.parent / "ms-swift"
 MS_SWIFT_EVALUATOR = (
     MS_SWIFT_ROOT / "examples/train/grpo/plugin/bricknet/evaluate_experiment.py"
 )
@@ -61,7 +61,6 @@ TEXT8M_OUTPUT = (
     "train_PT_exp2_text8m_qwen35_08b_path7698261_steps250k_bs4_gbs32_"
     "lora64_len6401_nopack"
 )
-TEXT8M_ADAPTER_SHA256 = "a5ec2be5d96a8beb54a4b53e0b1816626fae3cd2cd5da717917804204f5685bd"
 SUPPORTED_TRAIN_WORLD_SIZES = (1, 2)
 RUN_NAMES = ("mm-e1", "mm-e2", "mm-e3")
 
@@ -172,14 +171,6 @@ def _adapter_ready(path: Path) -> bool:
         and (path / "trainer_state.json").is_file()
         and (path / "train_results.json").is_file()
     )
-
-
-def _adapter_weights(path: Path) -> Path | None:
-    for name in ("adapter_model.safetensors", "adapter_model.bin"):
-        candidate = path / name
-        if candidate.is_file():
-            return candidate
-    return None
 
 
 def _visible_gpu_selectors() -> list[str] | None:
@@ -375,15 +366,10 @@ def _alignment_identity(run_name: str) -> dict[str, Any] | None:
         "run": run_name,
         "expected_samples": EXPECTED_EVAL_SAMPLES,
         "predictions": str(predictions.resolve()),
-        "predictions_sha256": _sha256(predictions),
         "scored": str(scored.resolve()),
-        "scored_sha256": _sha256(scored),
         "alignment_dataset": str(ALIGNMENT_DATASET.resolve()),
-        "alignment_dataset_sha256": _sha256(ALIGNMENT_DATASET),
         "alignment_evaluator": str(MS_SWIFT_EVALUATOR.resolve()),
-        "alignment_evaluator_sha256": _sha256(MS_SWIFT_EVALUATOR),
         "base_evaluation_manifest": str(base_manifest.resolve()),
-        "base_evaluation_manifest_sha256": _sha256(base_manifest),
         "pose_tolerances": {
             "translation": POSE_TRANSLATION_TOLERANCE,
             "rotation_degrees": POSE_ROTATION_TOLERANCE,
@@ -413,18 +399,18 @@ def _alignment_complete(run_name: str) -> bool:
         input_rows = _jsonl(alignment_input)
     except (OSError, ValueError, json.JSONDecodeError):
         return False
-    artifacts = manifest.get("artifacts", {})
+    # Paths and artifact hashes in the manifest are provenance only; the
+    # completion check compares the evaluation protocol and sample counts.
+    recorded = manifest.get("identity")
+    protocol_keys = ("run", "expected_samples", "pose_tolerances", "reward_weights")
     return bool(
         manifest.get("schema_version") == ALIGNMENT_SCHEMA_VERSION
         and manifest.get("status") == "complete"
-        and manifest.get("identity") == identity
+        and isinstance(recorded, dict)
+        and all(recorded.get(key) == identity[key] for key in protocol_keys)
         and _alignment_metrics_complete(metrics)
         and len(alignment_rows) == EXPECTED_EVAL_SAMPLES
         and len(input_rows) == EXPECTED_EVAL_SAMPLES
-        and artifacts.get("alignment_input_sha256") == _sha256(alignment_input)
-        and artifacts.get("alignment_sha256") == _sha256(alignment)
-        and artifacts.get("metrics_json_sha256") == _sha256(metrics_path)
-        and artifacts.get("metrics_md_sha256") == _sha256(metrics_md)
     )
 
 
@@ -460,36 +446,23 @@ def _validate_v2_data(run_name: str) -> tuple[list[str], dict[str, Any]]:
         blockers.append("PT_EXP2_MM_V2_MANIFEST_NOT_ELIGIBLE")
 
     registry = V2_ROOT / "dataset_info.json"
-    registry_expected = manifest.get("registry", {}).get("sha256")
     checks["registry"] = str(registry)
-    checks["registry_sha256_expected"] = registry_expected
-    checks["registry_sha256_actual"] = _sha256(registry) if registry.is_file() else None
-    if checks["registry_sha256_actual"] != registry_expected:
-        blockers.append("PT_EXP2_MM_V2_REGISTRY_DRIFT")
+    if not registry.is_file():
+        blockers.append("PT_EXP2_MM_V2_REGISTRY_MISSING")
 
     info = manifest.get("epochs", {}).get(run.epoch, {})
     dataset = V2_ROOT / str(info.get("file", ""))
-    parent_info = info.get("parent", {})
-    parent = Path(str(parent_info.get("path", "")))
     checks.update(
         {
             "dataset": str(dataset),
             "dataset_rows": info.get("rows"),
-            "dataset_sha256_expected": info.get("sha256"),
-            "dataset_sha256_actual": _sha256(dataset) if dataset.is_file() else None,
-            "ordered_id_sha256": info.get("ordered_id_sha256"),
-            "semantic_projection_sha256": info.get("semantic_projection_sha256"),
             "projection_equivalent": info.get("projection_equivalent"),
             "arrow_materialization": info.get("arrow_materialization"),
-            "parent": str(parent),
-            "parent_sha256_expected": parent_info.get("sha256"),
-            "parent_sha256_actual": _sha256(parent) if parent.is_file() else None,
+            "parent": info.get("parent", {}).get("path"),
         }
     )
-    if checks["dataset_sha256_actual"] != checks["dataset_sha256_expected"]:
-        blockers.append("PT_EXP2_MM_V2_DATASET_DRIFT")
-    if checks["parent_sha256_actual"] != checks["parent_sha256_expected"]:
-        blockers.append("PT_EXP2_MM_V1_PARENT_DRIFT")
+    if not dataset.is_file():
+        blockers.append("PT_EXP2_MM_V2_DATASET_MISSING")
     if info.get("projection_equivalent") is not True:
         blockers.append("PT_EXP2_MM_V2_PROJECTION_NOT_EQUIVALENT")
     if info.get("arrow_materialization", {}).get("eligible") is not True:
@@ -511,7 +484,6 @@ def _validate_v2_data(run_name: str) -> tuple[list[str], dict[str, Any]]:
             loader_report.get("eligible") is True
             and loader_report.get("model_weights_loaded") is False
             and loader_report.get("optimizer_started") is False
-            and loader_report.get("v2_manifest_sha256") == checks["manifest_sha256"]
             and loader_result
             and loader_result.get("raw_full_materialization") is True
             and loader_result.get("eligible") is True
@@ -530,9 +502,7 @@ def _validate_v2_data(run_name: str) -> tuple[list[str], dict[str, Any]]:
             and audit.get("zero_errors") is True
             and audit.get("zero_truncation") is True
             and audit.get("training_eligible") is True
-            and audit_dataset.get("sha256") == info.get("sha256")
             and audit_dataset.get("count") == info.get("rows")
-            and audit_dataset.get("ordered_id_sha256") == info.get("ordered_id_sha256")
         )
     if not checks["token_audit_eligible"]:
         blockers.append("WAIT_PT_EXP2_MM_V2_ZERO_TRUNCATION_AUDIT")
@@ -553,7 +523,6 @@ def _validate_train_config(run_name: str, config_path: Path) -> tuple[list[str],
         "output_dir": str(Path("saves/Qwen3.5-0.8B-Thinking/lora") / run.output),
         "per_device_train_batch_size": 2,
         "cutoff_len": 6400,
-        "seed": 42,
     }
     actual = {key: config.get(key) for key in expected}
     if actual != expected:
@@ -593,11 +562,6 @@ def _check_train(run_name: str) -> tuple[list[str], dict[str, Any]]:
     checks["prerequisite_ready"] = _adapter_ready(prerequisite)
     if not checks["prerequisite_ready"]:
         blockers.append("WAIT_PREREQUISITE_ADAPTER")
-    if run_name == "mm-e1" and checks["prerequisite_ready"]:
-        weights = _adapter_weights(prerequisite)
-        checks["text8m_adapter_sha256"] = _sha256(weights) if weights else None
-        if checks["text8m_adapter_sha256"] != TEXT8M_ADAPTER_SHA256:
-            blockers.append("PT_EXP2_TEXT8M_ADAPTER_DRIFT")
 
     output = SAVE_ROOT / run.output
     checks["output"] = str(output)

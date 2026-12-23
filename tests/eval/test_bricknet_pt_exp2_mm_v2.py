@@ -99,7 +99,7 @@ def test_alignment_metrics_gate_requires_dense_reward_and_strict_success() -> No
     )
 
 
-def test_alignment_complete_rejects_stale_artifact_hashes(
+def test_alignment_complete_rejects_stale_alignment_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     save_root = tmp_path / "saves"

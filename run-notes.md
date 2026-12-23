@@ -110,8 +110,15 @@ CUDA_VISIBLE_DEVICES=0 llamafactory-cli train \
 ## launcher
 - launcher 按直接占卡写（`--gpus 0 1`），在 PBS 下的行为没有验证。
 - text8m 的冻结配置是每卡 batch 16、全局 32；改了就是新配置。
-- `scripts/launch_bricknet_pt_exp2.py` 和其它 launcher 里有写死的绝对路径，换机器后要先改。
-- `scripts/launch_bricknet_paper_pt_unconditional.py` 的 `_tree_identity` 会拒绝软链接的网格目录。
+- launcher 里 BrickNet 和 ms-swift 的位置从脚本所在的仓库推出（`../BrickNet`、`../ms-swift`），conda 环境的解释器和 HF 缓存按家目录找。训练 YAML 的 `media_dir` 和 `data/dataset_info.json` 的 `file_name` 是相对路径，`llamafactory-cli` 在仓库根目录下运行。
+- text8m launcher 的缓存和临时目录默认在家目录下，设 `TEXT8M_RUNTIME_ROOT` 可以换位置。
+- `tmp_bash/` 和 `data/` 下各 manifest、审计报告里的旧绝对路径是历史记录，不改。
+- launcher 和 cache builder 按 `../project-hub/AGENTS.md` 的"不过度防御"处理哈希：只记录，不拦截。脚本里没有写死的哈希常量，不重算大文件哈希，不钉 GPU 号、绝对路径和软链接与否。
+- 仍然会拦的：必需的文件和目录不存在、行数或样本数不对、audit 报告有错误或截断、tokenizer 特殊 token 不符、基座 revision 不符、输出已存在。
+- tokenized cache 是否可用按字段判断：模型名和 revision、数据集名和 registry 条目、预处理字段、行数、列和长度校验。改了别的预处理参数要换新的 `tokenized_path`。`--refresh-manifest` 已删除。
+- 下游 launcher 的 `--gpus` 可以填任意卡号。
+- rowbal launcher（`scripts/launch_bricknet_pt_exp2_mm_rowbal_cont3.py`）的训练可以用任意张卡，只要求每卡 batch × 梯度累积 × 卡数等于 16，因为后面按 16 算每个 epoch 的 checkpoint 步数；实际拆法记在 run manifest 的 `batch` 里。预测和评测仍然只用一张卡。cache 的逐行长度核对只在 `prepare-cache` 建完 cache 后做一次，启动训练时只看行数和列。
+- Stage 8 训练从哪些 adapter 开始，由训练 YAML 的 `adapter_name_or_path` 决定，launcher 只检查它们存在。评测 launcher 里 R1-S、R1-C、R1-B 的 adapter 组合是写在脚本里的实验定义；换起点训练的 Stage 8 是新实验，要在那里加一行。
 
 ## checkpoint 与 adapter
 - 只做 adapter 推理：带 `adapter_config.json` 和 `adapter_model.safetensors` 即可。

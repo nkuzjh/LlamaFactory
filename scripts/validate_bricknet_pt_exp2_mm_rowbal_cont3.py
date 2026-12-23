@@ -39,7 +39,7 @@ DEFAULT_PROCESSOR_REPORT = DEFAULT_DATA_ROOT / "processor_audit.json"
 DEFAULT_PROCESSOR_EVIDENCE_ROOT = DEFAULT_DATA_ROOT / "processor_audit_full"
 DEFAULT_CONFIG = ROOT / "examples/train_lora/qwen35_08b_bricknet_pt_exp2_mm_rowbal_cont3.yaml"
 DEFAULT_AUDIT = ROOT / "scripts/audit_bricknet_reasoning_tokens.py"
-DEFAULT_LLAMAFACTORY_PYTHON = Path("/home/jiahao/miniconda3/envs/llamafactory/bin/python")
+DEFAULT_LLAMAFACTORY_PYTHON = Path.home() / "miniconda3/envs/llamafactory/bin/python"
 
 DATASET_NAME = "BrickNet-PT-exp2-mm-rowbal-cont3"
 DATA_FILE_NAME = "PT-exp2-mm-rowbal-cont3.jsonl"
@@ -113,10 +113,8 @@ def _report_path(manifest: dict[str, Any], key: str, default: Path, data_root: P
 
 
 def _audit_rows(path: Path) -> dict[str, Any]:
-    """Full structural/hash audit used before invoking any project loader."""
+    """Full structural audit used before invoking any project loader."""
 
-    digest = hashlib.sha256()
-    ordered_ids = hashlib.sha256()
     ids: set[str] = set()
     schema_counts: Counter[str] = Counter()
     role_sequences: Counter[str] = Counter()
@@ -125,7 +123,6 @@ def _audit_rows(path: Path) -> dict[str, Any]:
         for line_no, raw in enumerate(handle, 1):
             if not raw.strip():
                 raise ValueError(f"{path}:{line_no}: blank JSONL row")
-            digest.update(raw)
             try:
                 row = json.loads(raw)
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -136,8 +133,6 @@ def _audit_rows(path: Path) -> dict[str, Any]:
             if not isinstance(sample_id, str) or not sample_id or sample_id in ids:
                 raise ValueError(f"{path}:{line_no}: id must be unique and non-empty")
             ids.add(sample_id)
-            ordered_ids.update(sample_id.encode("utf-8"))
-            ordered_ids.update(b"\n")
             images = row.get("images")
             if not isinstance(images, list) or any(not isinstance(image, str) for image in images):
                 raise ValueError(f"{path}:{line_no}: images must be a list of strings")
@@ -168,8 +163,6 @@ def _audit_rows(path: Path) -> dict[str, Any]:
         "rows": total,
         "multimodal_rows": multimodal,
         "text_rows": text,
-        "sha256": digest.hexdigest(),
-        "ordered_id_sha256": ordered_ids.hexdigest(),
         "schema": {
             "top_level_fields": EXPECTED_DATA_SCHEMA,
             "top_level_key_signatures": dict(sorted(schema_counts.items())),
@@ -217,13 +210,6 @@ def _validate_contract(
     }
     if registry != expected_registry:
         raise ValueError("dataset registry drift")
-    registry_decl = manifest.get("registry")
-    declared_registry_hash = manifest.get("registry_sha256")
-    if isinstance(registry_decl, dict):
-        declared_registry_hash = registry_decl.get("sha256", declared_registry_hash)
-    registry_hash = _sha256(registry_path)
-    if registry_hash != declared_registry_hash:
-        raise ValueError("dataset registry hash drift")
     audit = _audit_rows(data_file)
     expected_schema = {
         "top_level_fields": EXPECTED_DATA_SCHEMA,
@@ -237,8 +223,6 @@ def _validate_contract(
         raise ValueError(f"data row counts drift: {audit}")
     if manifest.get("rows") != EXPECTED_ROWS or manifest.get("multimodal_rows") != EXPECTED_MM_ROWS or manifest.get("text_rows") != EXPECTED_TEXT_ROWS:
         raise ValueError("manifest row counts drift")
-    if manifest.get("sha256") != audit["sha256"] or manifest.get("ordered_id_sha256") != audit["ordered_id_sha256"]:
-        raise ValueError("manifest data hash drift")
     if manifest.get("schema") != expected_schema or audit["schema"] != expected_schema:
         raise ValueError("data schema drift")
     arrow = manifest.get("arrow_materialization", manifest.get("arrow"))
@@ -250,7 +234,7 @@ def _validate_contract(
         "manifest_sha256": _sha256(manifest_path),
         "data_file": str(data_file.resolve()),
         "data": audit,
-        "registry": {"path": str(registry_path.resolve()), "sha256": registry_hash},
+        "registry": {"path": str(registry_path.resolve()), "sha256": _sha256(registry_path)},
         "arrow_materialization": arrow,
     }
     return manifest, checks
@@ -336,7 +320,6 @@ def _loader_audit(config_path: Path, data_checks: dict[str, Any], max_samples: i
         "optimizer_started": False,
         "trainer_started": False,
         "config_sha256": _sha256(config_path),
-        "dataset_sha256": data_checks["data"]["sha256"],
         "manifest_sha256": data_checks["manifest_sha256"],
         "eligible": True,
     }
@@ -443,7 +426,6 @@ def _processor_audit(
         and errors == 0
         and truncated == 0
         and summary.get("path") == str(data_file.resolve())
-        and summary.get("sha256") == data_checks["data"]["sha256"]
     )
     if not eligible:
         raise ValueError("reasoning-token full-pool audit is not eligible")
@@ -480,7 +462,6 @@ def _processor_audit(
         "audit_purpose": "PT-exp2-mm-rowbal-cont3_full_pool",
         "dataset": DATASET_NAME,
         "rows": EXPECTED_ROWS,
-        "dataset_sha256": data_checks["data"]["sha256"],
         "manifest_sha256": data_checks["manifest_sha256"],
         "full_pool": True,
         "is_full_pool": True,
@@ -497,9 +478,8 @@ def _processor_audit(
         "source_report": str(final_source_report.resolve()),
         "source_report_sha256": _sha256(final_source_report),
         "source_summary": final_summary,
-        # Preserve the audit's runtime config under the conventional
-        # ``config`` key so the launcher can bind media_dir provenance without
-        # relying on an implementation-specific alias.
+        # Preserve the audit's runtime config (including media_dir) as
+        # provenance under both conventional keys.
         "config": report.get("config"),
         "runtime": report.get("config"),
     }

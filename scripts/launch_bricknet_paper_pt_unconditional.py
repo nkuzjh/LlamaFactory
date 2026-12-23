@@ -37,8 +37,8 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 BRICKNET_ROOT = ROOT.parent / "BrickNet"
-LLAMAFACTORY_PYTHON = Path("/home/jiahao/miniconda3/envs/llamafactory/bin/python")
-BRICKNET_PYTHON = Path("/home/jiahao/miniconda3/envs/bricknet/bin/python")
+LLAMAFACTORY_PYTHON = Path.home() / "miniconda3/envs/llamafactory/bin/python"
+BRICKNET_PYTHON = Path.home() / "miniconda3/envs/bricknet/bin/python"
 
 GENERATE_SCRIPT = BRICKNET_ROOT / "scripts/generate.py"
 EVALUATE_SCRIPT = BRICKNET_ROOT / "scripts/evaluate_unconditional_generation.py"
@@ -86,10 +86,8 @@ SMOKE_SAMPLES = 1
 PILOT_SAMPLES = 8
 
 ADAPTER_FILES = ("adapter_config.json", "adapter_model.safetensors")
-# Base weights are part of the immutable run identity.  They are intentionally
-# hashed only by an actual preflight/execute path (the unit tests replace them
-# with tiny fixtures); a path and byte count alone cannot detect a local
-# checkpoint replacement.
+# Base/adapter files are identified by the pinned revision plus path, existence
+# and byte count; file contents are not hashed on launch.
 BASE_IDENTITY_FILES = (
     "config.json",
     "generation_config.json",
@@ -188,7 +186,6 @@ QWEN3_CONFIG_FINGERPRINTS: dict[str, dict[str, Any]] = {
 }
 EXPECTED_QWEN3_CONFIG_FINGERPRINTS = QWEN3_CONFIG_FINGERPRINTS
 GPU_SELECTOR_PATTERN = re.compile(r"^(?:0|[1-9][0-9]*)(?:,(?:0|[1-9][0-9]*))*$")
-SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 RUN_SPEC_NAME = "run_spec.json"
 FINAL_MANIFEST_NAME = "manifest.json"
@@ -240,7 +237,7 @@ class Experiment:
 
 def _hf_snapshot(repo: str, revision: str) -> Path:
     return (
-        Path("/home/jiahao/.cache/huggingface/hub")
+        Path.home() / ".cache/huggingface/hub"
         / f"models--{repo.replace('/', '--')}"
         / "snapshots"
         / revision
@@ -421,11 +418,6 @@ def _sha256(path: Path) -> str | None:
     return value
 
 
-def _valid_sha256(value: Any) -> bool:
-    """Return whether a recorded digest is a concrete SHA-256 value."""
-    return isinstance(value, str) and SHA256_PATTERN.fullmatch(value) is not None
-
-
 def _rename_noreplace(source: Path, destination: Path) -> None:
     """Atomically rename *source* without replacing an existing destination.
 
@@ -519,7 +511,7 @@ def _write_json_new(path: Path, value: Mapping[str, Any]) -> None:
 
 
 def _replace_json(path: Path, value: Mapping[str, Any]) -> None:
-    if not path.is_file() or path.is_symlink():
+    if not path.is_file():
         raise GateError(f"cannot update missing run_spec: {path}")
     temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
     if temporary.exists() or temporary.is_symlink():
@@ -565,9 +557,7 @@ def _file_identity(path: Path, names: Sequence[str]) -> dict[str, Any]:
         result[name] = {
             "path": str(item),
             "exists": item.is_file(),
-            "symlink": item.is_symlink(),
             "bytes": item.stat().st_size if item.is_file() else None,
-            "sha256": _sha256(item),
         }
     return result
 
@@ -593,7 +583,6 @@ def _base_weight_files(path: Path) -> list[dict[str, Any]]:
                     "name": item.name,
                     "path": str(item),
                     "bytes": item.stat().st_size,
-                    "sha256": _sha256(item),
                 }
             )
     return result
@@ -666,12 +655,11 @@ def _base_identity(experiment: str | Experiment) -> dict[str, Any]:
     }
 
 
-def _base_identity_hashes_complete(identity: Mapping[str, Any]) -> bool:
-    """Require hashes for all mandatory metadata and every recorded shard.
+def _base_identity_complete(identity: Mapping[str, Any]) -> bool:
+    """Require matching config semantics, mandatory files and weight shards.
 
     ``model.safetensors.index.json`` is optional for the known single-shard
-    Qwen3-0.6B snapshot.  When an index is present it is part of the identity
-    and therefore must itself be readable and hashed.
+    Qwen3-0.6B snapshot.
     """
     semantics = identity.get("config_semantics")
     if not isinstance(semantics, Mapping) or semantics.get("matches") is not True:
@@ -689,32 +677,23 @@ def _base_identity_hashes_complete(identity: Mapping[str, Any]) -> bool:
         return False
     for name in BASE_REQUIRED_FILES:
         info = files.get(name)
-        if not isinstance(info, Mapping) or not info.get("exists") or not _valid_sha256(info.get("sha256")):
+        if not isinstance(info, Mapping) or not info.get("exists"):
             return False
-    index_info = files.get("model.safetensors.index.json")
-    if not isinstance(index_info, Mapping):
-        return False
-    if index_info.get("exists") and not _valid_sha256(index_info.get("sha256")):
-        return False
     weight_files = identity.get("weight_files")
     if not isinstance(weight_files, list) or not weight_files:
         return False
     return all(
-        isinstance(item, Mapping)
-        and isinstance(item.get("name"), str)
-        and _valid_sha256(item.get("sha256"))
+        isinstance(item, Mapping) and isinstance(item.get("name"), str)
         for item in weight_files
     )
 
 
-def _adapter_identity_hashes_complete(identity: Mapping[str, Any]) -> bool:
+def _adapter_identity_complete(identity: Mapping[str, Any]) -> bool:
     files = identity.get("files")
     if not isinstance(files, Mapping):
         return False
     return all(
-        isinstance(files.get(name), Mapping)
-        and files[name].get("exists")
-        and _valid_sha256(files[name].get("sha256"))
+        isinstance(files.get(name), Mapping) and files[name].get("exists")
         for name in ADAPTER_FILES
     )
 
@@ -724,10 +703,6 @@ def _tokenizer_protocol(experiment: str | Experiment) -> dict[str, Any]:
     return {
         "path": str(exp.base_path / "tokenizer.json"),
         "config_path": str(exp.base_path / "tokenizer_config.json"),
-        "files": {
-            "tokenizer.json": _sha256(exp.base_path / "tokenizer.json"),
-            "tokenizer_config.json": _sha256(exp.base_path / "tokenizer_config.json"),
-        },
         "prompt": EXPECTED_PROMPT,
         "prompt_token_ids": list(EXPECTED_PROMPT_TOKEN_IDS),
         "newline_token": EXPECTED_NEWLINE_TOKEN,
@@ -827,11 +802,10 @@ def _check_base(experiment: str | Experiment) -> tuple[dict[str, Any], list[str]
     checks["generation_config"] = checks["generation_config_semantics"]
     checks["directory"] = {
         "exists": path.is_dir(),
-        "symlink": path.is_symlink(),
         "revision_path_match": exp.base_revision == "workspace-local" or path.name == exp.base_revision,
     }
-    if not path.is_dir() or path.is_symlink():
-        blockers.append("BASE_DIRECTORY_MISSING_OR_SYMLINK")
+    if not path.is_dir():
+        blockers.append("BASE_DIRECTORY_MISSING")
     if not checks["directory"]["revision_path_match"]:
         blockers.append("BASE_REVISION_PATH_MISMATCH")
     if not checks["config_semantics"]["matches"]:
@@ -842,13 +816,8 @@ def _check_base(experiment: str | Experiment) -> tuple[dict[str, Any], list[str]
         info = checks["files"][name]
         if not info["exists"]:
             blockers.append(f"BASE_FILE_MISSING:{name}")
-        elif not _valid_sha256(info["sha256"]):
-            blockers.append(f"BASE_FILE_UNHASHABLE:{name}")
     if not checks["weight_files"]:
         blockers.append("BASE_WEIGHT_FILES_MISSING")
-    for info in checks["weight_files"]:
-        if not _valid_sha256(info.get("sha256")):
-            blockers.append(f"BASE_WEIGHT_FILE_UNHASHABLE:{info.get('name')}")
     index_path = path / "model.safetensors.index.json"
     if index_path.is_file():
         index = _load_json(index_path)
@@ -865,8 +834,6 @@ def _check_base(experiment: str | Experiment) -> tuple[dict[str, Any], list[str]
             "referenced": referenced,
             "missing": missing,
         }
-        if not _valid_sha256(checks["files"]["model.safetensors.index.json"]["sha256"]):
-            blockers.append("BASE_FILE_UNHASHABLE:model.safetensors.index.json")
         if not isinstance(weight_map, Mapping) or not referenced:
             blockers.append("BASE_WEIGHT_INDEX_INVALID")
         blockers.extend(f"BASE_WEIGHT_FILE_MISSING:{name}" for name in missing)
@@ -893,18 +860,15 @@ def _check_adapter(experiment: str | Experiment) -> tuple[dict[str, Any], list[s
     checks = _adapter_identity(exp)
     checks["directory"] = {
         "exists": path.is_dir(),
-        "symlink": path.is_symlink(),
         "revision_path_match": path.name == exp.adapter_revision,
     }
-    if not path.is_dir() or path.is_symlink():
-        blockers.append("ADAPTER_DIRECTORY_MISSING_OR_SYMLINK")
+    if not path.is_dir():
+        blockers.append("ADAPTER_DIRECTORY_MISSING")
     if path.name != exp.adapter_revision:
         blockers.append("ADAPTER_REVISION_PATH_MISMATCH")
     for name, info in checks["files"].items():
         if not info["exists"]:
             blockers.append(f"ADAPTER_FILE_MISSING:{name}")
-        elif not _valid_sha256(info["sha256"]):
-            blockers.append(f"ADAPTER_FILE_UNHASHABLE:{name}")
     config = _load_json(path / "adapter_config.json")
     targets = config.get("target_modules") if config else None
     target_ok = (
@@ -945,10 +909,7 @@ def _check_runtime() -> tuple[dict[str, Any], list[str]]:
     }
     checks = {name: {"path": str(path), "exists": path.is_file()} for name, path in paths.items()}
     blockers = [f"RUNTIME_MISSING:{name}" for name, info in checks.items() if not info["exists"]]
-    code = _code_identity()
-    checks["code"] = code
-    if not _code_identity_complete(code):
-        blockers.append("CODE_IDENTITY_INCOMPLETE")
+    checks["code"] = _code_identity()
     checks["eligible"] = not blockers
     return checks, blockers
 
@@ -978,7 +939,7 @@ def _check_output_state(experiment: str | Experiment, action: str) -> tuple[dict
     elif action == "evaluate":
         if not checks["final"]["absent"]:
             blockers.append("FINAL_OUTPUT_ALREADY_EXISTS")
-        checks["building"]["exists"] = building.is_dir() and not building.is_symlink()
+        checks["building"]["exists"] = building.is_dir()
         if not checks["building"]["exists"]:
             blockers.append("FORMAL_BUILDING_DIRECTORY_MISSING")
         else:
@@ -995,7 +956,7 @@ def _check_output_state(experiment: str | Experiment, action: str) -> tuple[dict
     elif action == "verify":
         if not checks["final"]["absent"]:
             blockers.append("FINAL_OUTPUT_ALREADY_EXISTS")
-        checks["building"]["exists"] = building.is_dir() and not building.is_symlink()
+        checks["building"]["exists"] = building.is_dir()
         if not checks["building"]["exists"]:
             blockers.append("FORMAL_BUILDING_DIRECTORY_MISSING")
     checks["eligible"] = not blockers
@@ -1003,50 +964,29 @@ def _check_output_state(experiment: str | Experiment, action: str) -> tuple[dict
 
 
 def _tree_identity(root: Path) -> dict[str, Any]:
-    """Return a compact, deterministic identity for a file tree.
+    """Return a cheap identity for a file tree: file count and total bytes.
 
-    The returned aggregate hashes ``relative POSIX path + file content
-    SHA256`` in sorted order.  Per-file records are deliberately not retained
-    in run metadata: the inset mesh tree is large, and count/bytes/aggregate
-    are sufficient to detect any content or membership drift when recomputed.
+    File contents are not hashed; the inset mesh tree has tens of thousands of
+    files.  The count is checked against ``EXPECTED_COLLISION_MESHES``.
     """
-    exists = root.is_dir() and not root.is_symlink()
-    records: list[tuple[str, int, str | None]] = []
+    exists = root.is_dir()
+    count = 0
+    total_bytes = 0
     complete = exists
     if exists:
         try:
-            candidates = sorted(
-                (item for item in root.rglob("*") if item.is_file()),
-                key=lambda item: item.relative_to(root).as_posix(),
-            )
+            for item in root.rglob("*"):
+                if item.is_file():
+                    count += 1
+                    total_bytes += item.stat().st_size
         except OSError:
-            candidates = []
             complete = False
-        for item in candidates:
-            relative = item.relative_to(root).as_posix()
-            try:
-                size = item.stat().st_size
-            except OSError:
-                size = 0
-                complete = False
-            digest = _sha256(item)
-            if not _valid_sha256(digest):
-                complete = False
-            records.append((relative, size, digest))
-    total_bytes = sum(size for _, size, _ in records)
-    aggregate = None
-    if complete:
-        payload = "".join(
-            f"{relative}\t{digest}\n" for relative, _, digest in records
-        ).encode("utf-8")
-        aggregate = hashlib.sha256(payload).hexdigest()
     return {
         "path": str(root),
         "exists": exists,
-        "count": len(records),
+        "count": count,
         "total_bytes": total_bytes,
-        "manifest_sha256": aggregate,
-        "complete": complete and _valid_sha256(aggregate),
+        "complete": complete,
     }
 
 
@@ -1063,7 +1003,7 @@ def _collision_assets_identity_complete(identity: Mapping[str, Any]) -> bool:
         return False
     for name in COLLISION_CATALOG_FILES:
         info = catalog.get(name)
-        if not isinstance(info, Mapping) or not info.get("exists") or not _valid_sha256(info.get("sha256")):
+        if not isinstance(info, Mapping) or not info.get("exists"):
             return False
     inset = identity.get("inset")
     return (
@@ -1071,16 +1011,13 @@ def _collision_assets_identity_complete(identity: Mapping[str, Any]) -> bool:
         and inset.get("exists") is True
         and _is_int(inset.get("count"))
         and inset.get("count") == EXPECTED_COLLISION_MESHES
-        and _is_int(inset.get("total_bytes"))
-        and inset.get("total_bytes") >= 0
         and inset.get("complete") is True
-        and _valid_sha256(inset.get("manifest_sha256"))
     )
 
 
 def _check_collision_assets() -> tuple[dict[str, Any], list[str]]:
-    # The reviewed mesh count and stable inset identity are checked at each
-    # gate and carried into run_spec/final manifest so data cannot drift.
+    # The reviewed mesh count is checked at each gate; the identity (paths,
+    # count, bytes) is carried into run_spec/final manifest as provenance.
     identity = _collision_assets_identity()
     catalog = identity["catalog"]
     inset_identity = identity["inset"]
@@ -1097,12 +1034,10 @@ def _check_collision_assets() -> tuple[dict[str, Any], list[str]]:
         if inset_identity.get("count") != EXPECTED_COLLISION_MESHES:
             blockers.append("COLLISION_MESH_COUNT_MISMATCH")
         else:
-            blockers.append("COLLISION_MESH_MANIFEST_UNHASHABLE_OR_EMPTY")
+            blockers.append("COLLISION_MESH_DIRECTORY_UNREADABLE")
     for name, info in catalog.items():
         if not info["exists"]:
             blockers.append(f"CATALOG_FILE_MISSING:{name}")
-        elif not _valid_sha256(info.get("sha256")):
-            blockers.append(f"CATALOG_FILE_UNHASHABLE:{name}")
     checks["eligible"] = not blockers
     return checks, blockers
 
@@ -1152,19 +1087,6 @@ def _code_identity() -> dict[str, Any]:
         name: {"path": str(path), "sha256": _sha256(path)}
         for name, path in paths.items()
     }
-
-
-def _code_identity_complete(identity: Any) -> bool:
-    """Require every recorded code dependency to exist and have a real hash."""
-    paths = _code_identity_paths()
-    if not isinstance(identity, Mapping) or set(identity) != set(paths):
-        return False
-    return all(
-        isinstance(item, Mapping)
-        and item.get("path") == str(paths[name])
-        and _valid_sha256(item.get("sha256"))
-        for name, item in identity.items()
-    )
 
 
 def _environment(gpus: str | None) -> dict[str, Any]:
@@ -1417,9 +1339,7 @@ def _validate_metrics(metrics: Mapping[str, Any], expected: Mapping[str, Any]) -
         raise GateError("evaluation metric sample count mismatch")
 
 
-def _validate_evaluation_manifest(
-    manifest: Mapping[str, Any], *, expected_samples: int, stable_root: Path
-) -> None:
+def _validate_evaluation_manifest(manifest: Mapping[str, Any], *, expected_samples: int) -> None:
     if manifest.get("schema_version") != EVALUATION_SCHEMA_VERSION:
         raise GateError("evaluation manifest schema mismatch")
     if manifest.get("status") != "complete":
@@ -1439,15 +1359,11 @@ def _validate_evaluation_manifest(
     scored_info = manifest.get("scored")
     if not isinstance(input_info, Mapping) or not isinstance(scored_info, Mapping):
         raise GateError("evaluation manifest lacks input/scored identity")
-    if input_info.get("path") != str(stable_root / RAW_NAME):
-        raise GateError("evaluation manifest input path mismatch")
-    if scored_info.get("path") != str(stable_root / SCORED_NAME):
-        raise GateError("evaluation manifest scored path mismatch")
     if input_info.get("rows") != expected_samples or scored_info.get("rows") != expected_samples:
         raise GateError("evaluation manifest row count mismatch")
 
 
-def _validate_evaluation_bundle(root: Path, raw_rows: Sequence[Mapping[str, Any]], *, stable_root: Path) -> dict[str, Any]:
+def _validate_evaluation_bundle(root: Path, raw_rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     scored_path = root / SCORED_NAME
     metrics_path = root / METRICS_NAME
     report_path = root / REPORT_NAME
@@ -1476,40 +1392,10 @@ def _validate_evaluation_bundle(root: Path, raw_rows: Sequence[Mapping[str, Any]
         raise GateError("evaluation generation gate does not cover all samples")
     expected = _aggregate_scored_metrics(scored_rows)
     _validate_metrics(metrics, expected)
-    metric_input_hash = metrics.get("input_sha256")
-    metric_scored_hash = metrics.get("scored_sha256")
-    if metric_input_hash not in (_sha256(root / RAW_NAME), _sha256(stable_root / RAW_NAME)):
-        raise GateError("evaluation metrics input hash mismatch")
-    if metric_scored_hash not in (_sha256(scored_path), _sha256(stable_root / SCORED_NAME)):
-        raise GateError("evaluation metrics scored hash mismatch")
     if manifest.get("metrics") is not None and manifest.get("metrics") != metrics:
         raise GateError("evaluation manifest metrics content mismatch")
-    _validate_evaluation_manifest(manifest, expected_samples=len(raw_rows), stable_root=stable_root)
-    input_hash = _metric_at(manifest, "input.sha256", "sha256.input")
-    scored_hash = _metric_at(manifest, "scored.sha256", "sha256.scored")
-    if input_hash is None or input_hash != _sha256(root / RAW_NAME):
-        raise GateError("evaluation manifest input hash mismatch")
-    if scored_hash is None or scored_hash != _sha256(scored_path):
-        raise GateError("evaluation manifest scored hash mismatch")
-    metrics_hash = _sha256(metrics_path)
-    report_hash = _sha256(report_path)
-    if manifest.get("metrics_path") != str(stable_root / METRICS_NAME) or manifest.get("metrics_sha256") != metrics_hash:
-        raise GateError("evaluation manifest metrics hash/path mismatch")
-    if manifest.get("report_path") != str(stable_root / REPORT_NAME) or manifest.get("report_sha256") != report_hash:
-        raise GateError("evaluation manifest report hash/path mismatch")
-    artifacts = manifest.get("artifacts")
-    if not isinstance(artifacts, Mapping):
-        raise GateError("evaluation manifest artifact hashes are missing")
-    expected_artifacts = {
-        "input": (stable_root / RAW_NAME, _sha256(root / RAW_NAME)),
-        "scored": (stable_root / SCORED_NAME, _sha256(scored_path)),
-        "metrics": (stable_root / METRICS_NAME, metrics_hash),
-        "report": (stable_root / REPORT_NAME, report_hash),
-    }
-    for name, (expected_path, expected_hash) in expected_artifacts.items():
-        item = artifacts.get(name)
-        if not isinstance(item, Mapping) or item.get("path") != str(expected_path) or item.get("sha256") != expected_hash:
-            raise GateError(f"evaluation manifest artifact hash/path mismatch: {name}")
+    # Paths and hashes recorded in the evaluation manifest are provenance only.
+    _validate_evaluation_manifest(manifest, expected_samples=len(raw_rows))
     return {
         "metrics": metrics,
         "manifest": manifest,
@@ -1536,8 +1422,8 @@ def _rewrite_evaluation_manifest_paths(evaluation_dir: Path, stable_root: Path) 
     manifest["metrics_sha256"] = _sha256(evaluation_dir / METRICS_NAME)
     manifest["report_sha256"] = _sha256(evaluation_dir / REPORT_NAME)
     manifest["artifacts"] = {
-        "input": {"path": str(stable_root / RAW_NAME), "sha256": _sha256(evaluation_dir.parent / RAW_NAME)},
-        "scored": {"path": str(stable_root / SCORED_NAME), "sha256": _sha256(evaluation_dir / SCORED_NAME)},
+        "input": {"path": str(stable_root / RAW_NAME)},
+        "scored": {"path": str(stable_root / SCORED_NAME)},
         "metrics": {"path": str(stable_root / METRICS_NAME), "sha256": _sha256(evaluation_dir / METRICS_NAME)},
         "report": {"path": str(stable_root / REPORT_NAME), "sha256": _sha256(evaluation_dir / REPORT_NAME)},
     }
@@ -1546,13 +1432,13 @@ def _rewrite_evaluation_manifest_paths(evaluation_dir: Path, stable_root: Path) 
 
 def _move_evaluation_bundle(building: Path, *, stable_root: Path) -> None:
     evaluation_dir = building / EVALUATION_SUBDIR
-    if not evaluation_dir.is_dir() or evaluation_dir.is_symlink():
+    if not evaluation_dir.is_dir():
         raise GateError(f"evaluator output directory missing: {evaluation_dir}")
     entries = {path.name for path in evaluation_dir.iterdir()}
     if entries != set(EVALUATION_OUTPUTS):
         raise GateError(f"evaluator output set mismatch: expected {sorted(EVALUATION_OUTPUTS)}, found {sorted(entries)}")
-    if any(not (evaluation_dir / name).is_file() or (evaluation_dir / name).is_symlink() for name in EVALUATION_OUTPUTS):
-        raise GateError("evaluator outputs must be regular files")
+    if any(not (evaluation_dir / name).is_file() for name in EVALUATION_OUTPUTS):
+        raise GateError("evaluator outputs must be files")
     _rewrite_evaluation_manifest_paths(evaluation_dir, stable_root)
     for name in EVALUATION_OUTPUTS:
         destination = building / name
@@ -1791,11 +1677,13 @@ def _validate_run_spec(
     if not isinstance(protocol, Mapping):
         raise GateError("run_spec protocol is missing")
     # Small diagnostic runs use a different N, but all other protocol fields
-    # must remain exactly the frozen arm contract.
+    # must remain exactly the frozen arm contract.  Local paths are provenance
+    # only; the pinned revisions stay part of the contract.
     actual_protocol = dict(protocol)
-    actual_protocol.pop("num_samples", None)
     expected_protocol = dict(expected)
-    expected_protocol.pop("num_samples", None)
+    for key in ("num_samples", "base_path", "adapter_path"):
+        actual_protocol.pop(key, None)
+        expected_protocol.pop(key, None)
     if actual_protocol != expected_protocol:
         raise GateError("run_spec protocol drift")
     count = protocol.get("num_samples")
@@ -1812,72 +1700,56 @@ def _validate_run_spec(
             raise GateError("formal run_spec sample count must equal the experiment N")
         raise GateError(f"{spec_scope} run_spec sample count is not frozen")
     _validate_run_spec_environment(spec)
-    commands = spec.get("commands")
-    expected_gpus = ",".join(spec["gpus"]) if spec["gpus"] else None
-    expected_commands = {
-        "generation": {
-            "argv": _generation_command(
-                exp,
-                _scope_root(exp, spec_scope) / RAW_NAME,
-                samples=count,
-                gpus=expected_gpus,
-            )
-        },
-        "evaluation": {
-            "argv": _evaluation_command(
-                _scope_root(exp, spec_scope) / RAW_NAME,
-                _scope_root(exp, spec_scope) / EVALUATION_SUBDIR,
-                expected_samples=count,
-            )
-        },
+    # Recorded commands, paths, byte counts and code identity are provenance
+    # only.  The contract is the protocol above, the tokenizer semantics, the
+    # pinned base/adapter name and revision, and the collision mesh count.
+    tokenizer = spec.get("tokenizer")
+    path_keys = ("path", "config_path")
+    expected_tokenizer = {
+        key: value for key, value in _tokenizer_protocol(exp).items() if key not in path_keys
     }
-    if commands != expected_commands:
-        raise GateError("run_spec command argv drift")
-    if spec.get("tokenizer") != _tokenizer_protocol(exp):
+    if not isinstance(tokenizer, Mapping) or {
+        key: value for key, value in tokenizer.items() if key not in path_keys
+    } != expected_tokenizer:
         raise GateError("run_spec tokenizer protocol drift")
     base = spec.get("base")
     adapter = spec.get("adapter")
-    current_base = _base_identity(exp)
-    current_adapter = _adapter_identity(exp)
-    if not isinstance(base, Mapping) or base != current_base:
+    if (
+        not isinstance(base, Mapping)
+        or base.get("name") != exp.model_name
+        or base.get("revision") != exp.base_revision
+    ):
         raise GateError("run_spec base identity mismatch")
-    if not isinstance(base, Mapping) or not _base_identity_hashes_complete(base):
-        raise GateError("run_spec base identity hashes are incomplete")
-    if not isinstance(adapter, Mapping) or adapter != current_adapter:
+    if not _base_identity_complete(base):
+        raise GateError("run_spec base identity is incomplete")
+    if (
+        not isinstance(adapter, Mapping)
+        or adapter.get("name") != exp.adapter_name
+        or adapter.get("revision") != exp.adapter_revision
+    ):
         raise GateError("run_spec adapter identity mismatch")
-    if not isinstance(adapter, Mapping) or not _adapter_identity_hashes_complete(adapter):
-        raise GateError("run_spec adapter identity hashes are incomplete")
+    if not _adapter_identity_complete(adapter):
+        raise GateError("run_spec adapter identity is incomplete")
     collision_assets = spec.get("collision_assets")
-    current_collision_assets = _collision_assets_identity()
-    if not isinstance(collision_assets, Mapping) or collision_assets != current_collision_assets:
-        raise GateError("run_spec collision asset identity mismatch")
-    if not _collision_assets_identity_complete(collision_assets):
+    if not isinstance(collision_assets, Mapping) or not _collision_assets_identity_complete(collision_assets):
         raise GateError("run_spec collision asset identity is incomplete")
-    recorded_code = spec.get("code")
-    if not _code_identity_complete(recorded_code):
-        raise GateError("run_spec code identity is incomplete")
-    current_code = _code_identity()
-    if not _code_identity_complete(current_code):
-        raise GateError("current code identity is incomplete")
-    if recorded_code != current_code:
-        raise GateError("run_spec code identity drift")
     evaluation = spec.get("evaluation")
     if not isinstance(evaluation, Mapping) or evaluation.get("expected_samples") != count or evaluation.get("expected_prompt") != EXPECTED_PROMPT or evaluation.get("require_generated_newlines") != EXPECTED_STOP_AFTER_NEWLINES:
         raise GateError("run_spec evaluation protocol drift")
 
 
 def _check_building_entries(building: Path, *, promotable: bool = False) -> None:
-    if not building.is_dir() or building.is_symlink():
-        raise GateError(f"formal building directory is missing or symlinked: {building}")
+    if not building.is_dir():
+        raise GateError(f"formal building directory is missing: {building}")
     expected = set(PROMOTABLE_OUTPUTS if promotable else STAGED_OUTPUTS)
     entries = {path.name for path in building.iterdir()}
     if entries != expected:
         missing = sorted(expected - entries)
         unexpected = sorted(entries - expected)
         raise GateError(f"building entry set mismatch: missing={missing}, unexpected={unexpected}")
-    bad = [name for name in expected if not (building / name).is_file() or (building / name).is_symlink()]
+    bad = [name for name in expected if not (building / name).is_file()]
     if bad:
-        raise GateError(f"building entries must be regular files: {sorted(bad)}")
+        raise GateError(f"building entries must be files: {sorted(bad)}")
 
 
 def preflight(
@@ -1971,7 +1843,6 @@ def _run_generation(
             status="generated",
             generated_at=datetime.now(UTC).isoformat(),
             raw_rows=len(rows),
-            raw_sha256=_sha256(raw_path),
             token_metadata=_token_metadata_summary(rows),
         )
     except Exception as exc:
@@ -2007,17 +1878,12 @@ def _run_evaluation(exp: Experiment, *, gpus: str | None, root: Path, samples: i
             label=f"evaluation {exp.key}",
         )
         _move_evaluation_bundle(root, stable_root=stable_root)
-        bundle = _validate_evaluation_bundle(
-            root,
-            raw_rows,
-            stable_root=stable_root,
-        )
+        bundle = _validate_evaluation_bundle(root, raw_rows)
         _update_run_spec(
             spec_path,
             status="evaluated",
             evaluated_at=datetime.now(UTC).isoformat(),
             scored_rows=bundle["scored_rows"],
-            scored_sha256=_sha256(root / SCORED_NAME),
             metrics_sha256=_sha256(root / METRICS_NAME),
             evaluation_manifest_sha256=_sha256(root / EVALUATION_MANIFEST_NAME),
             outputs={
@@ -2042,32 +1908,21 @@ def _run_evaluation(exp: Experiment, *, gpus: str | None, root: Path, samples: i
 
 
 def _validate_run_spec_artifacts(spec: Mapping[str, Any], root: Path, raw_rows: Sequence[Mapping[str, Any]]) -> None:
-    raw_path = root / RAW_NAME
-    if spec.get("raw_rows") != len(raw_rows) or spec.get("raw_sha256") != _sha256(raw_path):
-        raise GateError("run_spec raw artifact identity mismatch")
+    if spec.get("raw_rows") != len(raw_rows):
+        raise GateError("run_spec raw_rows mismatch")
     scored_rows = _read_jsonl(root / SCORED_NAME)
-    for field, path in (
-        ("scored_rows", root / SCORED_NAME),
-        ("scored_sha256", root / SCORED_NAME),
-        ("metrics_sha256", root / METRICS_NAME),
-        ("evaluation_manifest_sha256", root / EVALUATION_MANIFEST_NAME),
-    ):
-        expected = len(scored_rows) if field == "scored_rows" else _sha256(path)
-        if spec.get(field) != expected:
-            raise GateError(f"run_spec {field} mismatch")
+    if spec.get("scored_rows") != len(scored_rows):
+        raise GateError("run_spec scored_rows mismatch")
 
 
 def _manifest_provenance(spec: Mapping[str, Any], gpus: str | None) -> dict[str, Any]:
     generation_code = spec.get("code")
     generation_environment = spec.get("environment")
-    if not _code_identity_complete(generation_code) or not isinstance(generation_environment, Mapping):
+    if not isinstance(generation_code, Mapping) or not isinstance(generation_environment, Mapping):
         raise GateError("run_spec generation provenance missing")
-    verification_code = _code_identity()
-    if not _code_identity_complete(verification_code):
-        raise GateError("verification code provenance is incomplete")
     return {
         "generation": {"code": dict(generation_code), "environment": dict(generation_environment)},
-        "verification": {"code": verification_code, "environment": _environment(gpus)},
+        "verification": {"code": _code_identity(), "environment": _environment(gpus)},
     }
 
 
@@ -2085,7 +1940,7 @@ def _verify_and_promote(exp: Experiment, *, gpus: str | None) -> Path:
     _validate_run_spec_artifacts(spec, building, raw_rows)
     scored_rows = _read_jsonl(building / SCORED_NAME)
     _validate_scored_rows(raw_rows, scored_rows)
-    bundle = _validate_evaluation_bundle(building, raw_rows, stable_root=final)
+    bundle = _validate_evaluation_bundle(building, raw_rows)
     recomputed = bundle["recomputed"]
     token_metadata = _validate_token_metadata(
         raw_rows, exp.expected_samples, require_full_length=True
@@ -2098,7 +1953,6 @@ def _verify_and_promote(exp: Experiment, *, gpus: str | None) -> Path:
         path = building / name
         artifacts[name] = {
             "path": str(final / name),
-            "sha256": _sha256(path),
             "bytes": path.stat().st_size,
         }
     manifest = {

@@ -11,7 +11,7 @@ from llamafactory.data.parser import get_dataset_list
 from llamafactory.hparams.data_args import DataArguments
 
 
-V2_ROOT = "/home/jiahao/task/BrickNet/outputs_preprocess/BrickNet-MM_v2/sharegpt"
+V2_ROOT = "../../BrickNet/outputs_preprocess/BrickNet-MM_v2/sharegpt"
 
 
 def test_v1_is_a_noop() -> None:
@@ -149,7 +149,6 @@ def test_registry_entries_and_legacy_bricknet_paths() -> None:
         assert key in registry
         entry = registry[key]
         assert entry["file_name"] == f"{V2_ROOT}/{filename}"
-        assert Path(entry["file_name"]).is_absolute()
         assert entry["formatting"] == "sharegpt"
 
         legacy_key = key.removesuffix("_v2")
@@ -158,7 +157,6 @@ def test_registry_entries_and_legacy_bricknet_paths() -> None:
     for key, filename in optional_expected.items():
         assert key in registry
         assert registry[key]["file_name"] == f"{V2_ROOT}/{filename}"
-        assert Path(registry[key]["file_name"]).is_absolute()
 
     assert "BrickNet-MM-PT_v2" not in registry
     assert "BrickNet-MM-PT-VAL_v2" not in registry
@@ -171,12 +169,12 @@ def test_registry_entries_and_legacy_bricknet_paths() -> None:
         assert key not in registry
 
     assert registry["BrickNet-MM-PT"]["file_name"] == (
-        "/home/jiahao/task/BrickNet/outputs_preprocess/BrickNet-MM/sharegpt/BrickNet-MM_PT.json"
+        "../../BrickNet/outputs_preprocess/BrickNet-MM/sharegpt/BrickNet-MM_PT.json"
     )
     assert registry["BrickNet-MM-SFT"]["file_name"] == (
-        "/home/jiahao/task/BrickNet/outputs_preprocess/BrickNet-MM/sharegpt/BrickNet-MM_SFT.json"
+        "../../BrickNet/outputs_preprocess/BrickNet-MM/sharegpt/BrickNet-MM_SFT.json"
     )
     assert registry["BrickNet-MM-VAL"]["file_name"] == (
-        "/home/jiahao/task/BrickNet/outputs_preprocess/BrickNet-MM/sharegpt/BrickNet-MM_VAL.json"
+        "../../BrickNet/outputs_preprocess/BrickNet-MM/sharegpt/BrickNet-MM_VAL.json"
     )
     assert registry["BrickNet-MM-PT-VAL"]["file_name"] == "BrickNet-MM_PT_VAL.json"

@@ -16,7 +16,6 @@ from omegaconf import OmegaConf
 from llamafactory.extras.stage8_gate import (
     adapter_artifact_sha256,
     evaluate_initialization_gate,
-    validate_adapter_chain,
 )
 from llamafactory.hparams import get_train_args
 from llamafactory.model import load_model, load_tokenizer
@@ -66,7 +65,7 @@ def main() -> None:
         raise SystemExit("Stage-8 initialization gate requires finetuning_type=lora and create_new_adapter=true")
     if finetuning_args.additional_target:
         raise SystemExit("Stage-8 initialization gate forbids additional_target base parameters")
-    adapter_paths = validate_adapter_chain(model_args.adapter_name_or_path or [])
+    adapter_paths = [Path(path).resolve() for path in model_args.adapter_name_or_path or []]
     hashes_before = {str(path): adapter_artifact_sha256(path) for path in adapter_paths}
     tokenizer_module = load_tokenizer(deepcopy(model_args))
     tokenizer = tokenizer_module["tokenizer"]

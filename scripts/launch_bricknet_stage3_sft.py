@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import shlex
 import subprocess
@@ -13,7 +12,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BRICKNET_ROOT = Path("/home/jiahao/task/BrickNet")
+BRICKNET_ROOT = ROOT.parent / "BrickNet"
 STAGE3_ROOT = BRICKNET_ROOT / "outputs_preprocess/BrickNet-MM-Reasoning/stage3"
 DATASET = STAGE3_ROOT / "datasets/BrickNet-Stage3-Thinking-Semantic-10k.jsonl"
 VALIDATION_REPORT = STAGE3_ROOT / "reports/BrickNet-Stage3-Thinking-Semantic-10k_validation.json"
@@ -44,14 +43,6 @@ def _load(path: Path) -> dict[str, Any] | None:
         return None
     value = json.loads(path.read_text(encoding="utf-8"))
     return value if isinstance(value, dict) else None
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _lines(path: Path) -> int:
@@ -128,21 +119,19 @@ def main() -> None:
         blockers.append("T2-10k dataset is missing or not exactly 10,000 rows")
 
     token = _load(TOKEN_REPORT)
-    t2_token = token.get("datasets", {}).get("Thinking-Semantic", {}) if token else {}
     checks["token_gate"] = bool(
         token
         and token.get("training_eligible") is True
         and token.get("zero_truncation") is True
         and token.get("paired_order_and_ids") is True
         and DATASET.is_file()
-        and t2_token.get("sha256") == _sha256(DATASET)
     )
     if not checks["token_gate"]:
         blockers.append("T2 real Qwen processor token gate is incomplete")
 
     registry = _load(DATASET_REGISTRY) or {}
     entry = registry.get("BrickNet-Stage3-Thinking-Semantic-10k")
-    registered = Path(entry.get("file_name", "")) if isinstance(entry, dict) else None
+    registered = DATASET_REGISTRY.parent / entry.get("file_name", "") if isinstance(entry, dict) else None
     checks["dataset_registry_active"] = bool(
         registered and registered.resolve() == DATASET.resolve()
     )

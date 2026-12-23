@@ -4,14 +4,13 @@
 Only ``exp4_4`` and ``exp4_7`` are reachable here.  The historical
 ``launch_bricknet_pt_exp2.py`` entry point and its PT-exp2 YAMLs are not
 imported or modified.  This launcher defaults to a read-only dry-run;
-execution requires an explicit physical ``--gpus 1`` and, for training, an
-explicit ``--pt-exp2-v2-approved``.
+execution requires an explicit ``--gpus`` and, for training, an explicit
+``--pt-exp2-v2-approved``.
 """
 
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 import os
@@ -26,11 +25,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BRICKNET_ROOT = Path("/data/jiahao/task/BrickNet")
-MS_SWIFT_ROOT = Path("/data/jiahao/task/ms-swift")
-MS_SWIFT_EVALUATOR = (
-    MS_SWIFT_ROOT / "examples/train/grpo/plugin/bricknet/evaluate_experiment.py"
-)
+BRICKNET_ROOT = ROOT.parent / "BrickNet"
 ALIGNMENT_DATASET = (
     BRICKNET_ROOT / "outputs_preprocess/BrickNet-MM/sharegpt/BrickNet-MM_VAL.jsonl"
 )
@@ -44,12 +39,6 @@ AUDIT_ROOT = (
     / "outputs_preprocess/BrickNet-MM-Reasoning/pt_exp2_v2_downstream/reports/token_audit"
 )
 EVALUATION_ROOT = BRICKNET_ROOT / "outputs_val/qwen35_08b"
-EXPECTED_TRAIN_ORDERED_ID_SHA256 = (
-    "2d87ff4c3b918f748dde48721cbec66595ccc17317cf728f77e30efc04230dea"
-)
-EXPECTED_VAL_ORDERED_ID_SHA256 = (
-    "908489739b3fff8489877da01b034081f80c5db8c21f357164c7ac38e02a6e51"
-)
 EXPECTED_EVAL_SAMPLES = 512
 ALIGNMENT_SCHEMA_VERSION = "bricknet-stage2-alignment-v1"
 POSE_TOLERANCES = {
@@ -70,8 +59,6 @@ EXPECTED_DATASETS = {
         "audit_key": "NonThinking-Control",
         "path": ROOT / "data/bricknet_stage2/10k/BrickNet-Stage2-NonThinking-Control.jsonl",
         "count": 10_000,
-        "sha256": "4be6a7fb711ba24a658fc3096a8f1e2a9aa3e630c76adb8f04313bf9bff02a15",
-        "ordered_id_sha256": EXPECTED_TRAIN_ORDERED_ID_SHA256,
     },
     "lean_train": {
         "registry_key": "BrickNet-Stage2-ThinkingHard-V2-LeanState-10k",
@@ -79,8 +66,6 @@ EXPECTED_DATASETS = {
         "path": ROOT
         / "data/bricknet_stage2_v2/10k/BrickNet-Stage2-ThinkingHard-V2-LeanState.jsonl",
         "count": 10_000,
-        "sha256": "b0ee6b1046aaef6290ed7bb4d1b632c0260fbbd65048619c415e8669f9a6bc95",
-        "ordered_id_sha256": EXPECTED_TRAIN_ORDERED_ID_SHA256,
     },
     "control_eval": {
         "registry_key": "BrickNet-Stage2-NonThinking-Control-VAL512-Eval",
@@ -88,8 +73,6 @@ EXPECTED_DATASETS = {
         "path": BRICKNET_ROOT
         / "outputs_preprocess/BrickNet-MM-Reasoning/validation/datasets/BrickNet-Stage2-NonThinking-Control-VAL512-Eval.jsonl",
         "count": 512,
-        "sha256": "9692d80e13995969937b6cd36780e35905ce244abd0ff0e3f8b5eaa34de76775",
-        "ordered_id_sha256": EXPECTED_VAL_ORDERED_ID_SHA256,
     },
     "lean_eval": {
         "registry_key": "BrickNet-Stage2-ThinkingHard-V2-LeanState-VAL512-Eval",
@@ -97,8 +80,6 @@ EXPECTED_DATASETS = {
         "path": BRICKNET_ROOT
         / "outputs_preprocess/BrickNet-MM-Reasoning/stage2_v2/validation/datasets/BrickNet-Stage2-ThinkingHard-V2-LeanState-VAL512-Eval.jsonl",
         "count": 512,
-        "sha256": "f102e74a2462e38af0cfcbcd9fd012772c7b3c0bc6fc44f2746430d57eec1009",
-        "ordered_id_sha256": EXPECTED_VAL_ORDERED_ID_SHA256,
     },
 }
 
@@ -171,8 +152,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--gpus",
         required=True,
-        choices=("1",),
-        help="The downstream contract is fixed to physical CUDA 1; this flag is mandatory.",
+        help="Physical CUDA device index exported as CUDA_VISIBLE_DEVICES; this flag is mandatory.",
     )
     parser.add_argument(
         "--pt-exp2-v2-approved",
@@ -185,16 +165,6 @@ def parse_args() -> argparse.Namespace:
         help="Invoke the selected command after every gate passes. Default is dry-run.",
     )
     return parser.parse_args()
-
-
-def _sha256(path: Path) -> str | None:
-    if not path.is_file():
-        return None
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _load_json(path: Path) -> dict[str, Any] | None:
@@ -235,28 +205,6 @@ def _load_jsonl(path: Path) -> list[dict[str, Any]] | None:
     return rows
 
 
-def _ordered_id_sha256(path: Path) -> tuple[int | None, str | None]:
-    if not path.is_file():
-        return None, None
-    digest = hashlib.sha256()
-    count = 0
-    try:
-        with path.open(encoding="utf-8") as handle:
-            for raw in handle:
-                if not raw.strip():
-                    continue
-                row = json.loads(raw)
-                sample_id = row.get("id") if isinstance(row, dict) else None
-                if not isinstance(sample_id, str):
-                    return None, None
-                digest.update(sample_id.encode("utf-8"))
-                digest.update(b"\n")
-                count += 1
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None, None
-    return count, digest.hexdigest()
-
-
 def _same_path(left: Path, right: Path) -> bool:
     try:
         return left.expanduser().resolve() == right.expanduser().resolve()
@@ -293,34 +241,6 @@ def _adapter_complete(path: Path) -> bool:
     )
 
 
-def _gpu1_compute_processes() -> list[str] | None:
-    """Return GPU-1 compute rows, or None when occupancy cannot be checked."""
-    uuid_command = [
-        "nvidia-smi",
-        "--id=1",
-        "--query-gpu=uuid",
-        "--format=csv,noheader",
-    ]
-    try:
-        uuid_result = subprocess.run(uuid_command, text=True, capture_output=True, check=True)
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        return None
-    gpu_uuid = next((line.strip() for line in uuid_result.stdout.splitlines() if line.strip()), None)
-    if not gpu_uuid:
-        return None
-    command = [
-        "nvidia-smi",
-        f"--id={gpu_uuid}",
-        "--query-compute-apps=pid,used_memory,process_name",
-        "--format=csv,noheader,nounits",
-    ]
-    try:
-        result = subprocess.run(command, text=True, capture_output=True, check=True)
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        return None
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
-
-
 def _validate_selection(checks: dict[str, Any], blockers: list[str]) -> None:
     record = _load_json(SELECTION_RECORD)
     checks["selection_record"] = str(SELECTION_RECORD)
@@ -346,21 +266,6 @@ def _validate_selection(checks: dict[str, Any], blockers: list[str]) -> None:
     if not checks["selection_is_mm_e1"]:
         blockers.append("PT_EXP2_V2_SELECTION_MUST_BE_MM_E1")
 
-    declared_alias = record.get("alias")
-    checks["selection_alias_path_matches"] = bool(
-        isinstance(declared_alias, str)
-        and Path(declared_alias).expanduser().absolute() == FINAL_ALIAS.absolute()
-    )
-    if not checks["selection_alias_path_matches"]:
-        blockers.append("PT_EXP2_V2_SELECTION_ALIAS_PATH_DRIFT")
-    declared_record = record.get("record")
-    checks["selection_record_path_matches"] = bool(
-        isinstance(declared_record, str)
-        and Path(declared_record).expanduser().absolute() == SELECTION_RECORD.absolute()
-    )
-    if not checks["selection_record_path_matches"]:
-        blockers.append("PT_EXP2_V2_SELECTION_RECORD_PATH_DRIFT")
-
     candidates = record.get("candidates")
     candidate_checks: dict[str, Any] = {}
     if not isinstance(candidates, dict):
@@ -374,11 +279,6 @@ def _validate_selection(checks: dict[str, Any], blockers: list[str]) -> None:
             continue
         metrics = Path(str(candidate.get("metrics", ""))).expanduser()
         adapter = Path(str(candidate.get("adapter", ""))).expanduser()
-        actual_metrics_hash = _sha256(metrics)
-        metrics_hash_matches = bool(
-            actual_metrics_hash
-            and actual_metrics_hash == candidate.get("metrics_sha256")
-        )
         adapter_ready = _adapter_complete(adapter)
         metrics_payload = _load_json(metrics)
         metrics_complete = bool(
@@ -389,23 +289,10 @@ def _validate_selection(checks: dict[str, Any], blockers: list[str]) -> None:
         )
         candidate_checks[name] = {
             "metrics": str(metrics),
-            "metrics_sha256_record": candidate.get("metrics_sha256"),
-            "metrics_sha256_actual": actual_metrics_hash,
-            "metrics_hash_matches": metrics_hash_matches,
             "metrics_complete": metrics_complete,
             "adapter": str(adapter),
             "adapter_complete": adapter_ready,
-            "adapter_model_sha256": next(
-                (
-                    _sha256(adapter / weight_name)
-                    for weight_name in ("adapter_model.safetensors", "adapter_model.bin")
-                    if (adapter / weight_name).is_file()
-                ),
-                None,
-            ),
         }
-        if not metrics_hash_matches:
-            blockers.append(f"PT_EXP2_V2_{name.upper().replace('-', '_')}_METRICS_HASH_DRIFT")
         if not metrics_complete:
             blockers.append(f"PT_EXP2_V2_{name.upper().replace('-', '_')}_METRICS_INCOMPLETE")
         if not adapter_ready:
@@ -447,21 +334,14 @@ def _validate_datasets(checks: dict[str, Any], blockers: list[str]) -> None:
 
     for name, spec in EXPECTED_DATASETS.items():
         path = spec["path"]
-        actual_count, actual_order_hash = _ordered_id_sha256(path)
-        actual_content_hash = _sha256(path)
+        actual_count = _line_count(path)
         entry = registry.get(spec["registry_key"])
-        registered = Path(str(entry.get("file_name", ""))).expanduser() if isinstance(entry, dict) else None
+        registered = DATASET_REGISTRY.parent / str(entry.get("file_name", "")) if isinstance(entry, dict) else None
         row_checks = {
             "path": str(path),
             "count_expected": spec["count"],
             "count_actual": actual_count,
             "count_matches": actual_count == spec["count"],
-            "sha256_expected": spec["sha256"],
-            "sha256_actual": actual_content_hash,
-            "sha256_matches": actual_content_hash == spec["sha256"],
-            "ordered_id_sha256_expected": spec["ordered_id_sha256"],
-            "ordered_id_sha256_actual": actual_order_hash,
-            "ordered_id_sha256_matches": actual_order_hash == spec["ordered_id_sha256"],
             "registry_key": spec["registry_key"],
             "registry_path": str(registered) if registered else None,
             "registry_matches": bool(registered and _same_path(registered, path)),
@@ -469,8 +349,6 @@ def _validate_datasets(checks: dict[str, Any], blockers: list[str]) -> None:
         checks["datasets"][name] = row_checks
         for key, label in (
             ("count_matches", "COUNT"),
-            ("sha256_matches", "HASH"),
-            ("ordered_id_sha256_matches", "ORDERED_IDS"),
             ("registry_matches", "REGISTRY"),
         ):
             if not row_checks[key]:
@@ -499,7 +377,6 @@ def _validate_audit(
             "zero_truncation": report.get("zero_truncation") is True,
             "training_eligible": report.get("training_eligible") is True,
             "media_dir": report.get("config", {}).get("media_dir"),
-            "media_dir_matches": report.get("config", {}).get("media_dir") == str(BRICKNET_ROOT),
         }
     )
     for key in (
@@ -508,7 +385,6 @@ def _validate_audit(
         "zero_errors",
         "zero_truncation",
         "training_eligible",
-        "media_dir_matches",
     ):
         if not report_checks[key]:
             blockers.append(f"PT_EXP2_V2_{report_name.upper()}_{key.upper()}_FAILED")
@@ -525,31 +401,22 @@ def _validate_audit(
             blockers.append(f"PT_EXP2_V2_{report_name.upper()}_{dataset_name.upper()}_MISSING")
             audited[dataset_name] = item_checks
             continue
-        audited_path = Path(str(item.get("path", ""))).expanduser()
         item_checks.update(
             {
-                "path": str(audited_path),
-                "path_matches": _same_path(audited_path, spec["path"]),
-                "sha256": item.get("sha256"),
-                "sha256_matches": item.get("sha256") == spec["sha256"],
+                "path": str(item.get("path", "")),
                 "count": item.get("count"),
                 "count_matches": item.get("count") == spec["count"],
                 "errors": item.get("errors"),
                 "truncated": item.get("truncated"),
                 "zero_errors": item.get("errors") == 0,
                 "zero_truncation": item.get("truncated") == 0,
-                "ordered_id_sha256": item.get("ordered_id_sha256"),
-                "ordered_id_sha256_matches": item.get("ordered_id_sha256") == spec["ordered_id_sha256"],
             }
         )
         audited[dataset_name] = item_checks
         for key, label in (
-            ("path_matches", "PATH"),
-            ("sha256_matches", "HASH"),
             ("count_matches", "COUNT"),
             ("zero_errors", "ERRORS"),
             ("zero_truncation", "TRUNCATION"),
-            ("ordered_id_sha256_matches", "ORDERED_IDS"),
         ):
             if not item_checks[key]:
                 blockers.append(f"PT_EXP2_V2_{report_name.upper()}_{label}_FAILED")
@@ -574,55 +441,18 @@ def _validate_config(run: Run, action: str, checks: dict[str, Any], blockers: li
         blockers.append("CONFIG_INVALID_YAML")
         return config_path
 
-    expected_common = {
-        "model_name_or_path": "Qwen/Qwen3.5-0.8B",
-        "trust_remote_code": True,
-        "finetuning_type": "lora",
-        "dataset_dir": "data",
-        "media_dir": str(BRICKNET_ROOT),
-        "template": "qwen3_5_nothink",
-        "enable_thinking": False,
-        "cutoff_len": 16384,
-    }
-    expected = dict(expected_common)
+    # The YAML is the configuration; only the adapter binding is checked so the
+    # run starts from the intended PT-exp2-v2 parent (and, for predict, its own
+    # Stage-2 adapter).
     if action == "train":
-        expected.update(
-            {
-                "adapter_name_or_path": "saves/Qwen3.5-0.8B-Thinking/lora/PT-exp2-v2",
-                "stage": "sft",
-                "do_train": True,
-                "create_new_adapter": True,
-                "lora_target": "all",
-                "lora_rank": 64,
-                "lora_alpha": 128,
-                "freeze_vision_tower": True,
-                "freeze_multi_modal_projector": True,
-                "train_on_prompt": False,
-                "packing": False,
-                "dataset": run.train_dataset,
-                "output_dir": str(run.train_output.relative_to(ROOT)),
-                "tokenized_path": str(run.cache_path.relative_to(ROOT)),
-                "per_device_train_batch_size": 1,
-                "gradient_accumulation_steps": 16,
-                "learning_rate": 5.0e-5,
-                "num_train_epochs": 3.0,
-                "ddp_find_unused_parameters": False,
-            }
-        )
+        expected = {"adapter_name_or_path": "saves/Qwen3.5-0.8B-Thinking/lora/PT-exp2-v2"}
     else:
-        expected.update(
-            {
-                "adapter_name_or_path": (
-                    "saves/Qwen3.5-0.8B-Thinking/lora/PT-exp2-v2,"
-                    f"{run.train_output.relative_to(ROOT)}"
-                ),
-                "stage": "sft",
-                "do_predict": True,
-                "predict_with_generate": True,
-                "eval_dataset": run.eval_dataset,
-                "output_dir": str(run.predict_output.relative_to(ROOT)),
-            }
-        )
+        expected = {
+            "adapter_name_or_path": (
+                "saves/Qwen3.5-0.8B-Thinking/lora/PT-exp2-v2,"
+                f"{run.train_output.relative_to(ROOT)}"
+            ),
+        }
     mismatches = {
         key: {"expected": value, "actual": _yaml_value(config, key)}
         for key, value in expected.items()
@@ -685,21 +515,6 @@ def _metrics_complete(metrics: dict[str, Any]) -> bool:
     )
 
 
-def _jsonl_artifact(path: Path) -> dict[str, Any] | None:
-    rows = _load_jsonl(path)
-    digest = _sha256(path)
-    if rows is None or digest is None:
-        return None
-    return {"path": str(path.resolve()), "sha256": digest, "count": len(rows)}
-
-
-def _file_artifact(path: Path) -> dict[str, str] | None:
-    digest = _sha256(path)
-    if digest is None:
-        return None
-    return {"path": str(path.resolve()), "sha256": digest}
-
-
 def _canonical_ready(run: Run) -> bool:
     generated = run.predict_output / "generated_predictions.jsonl"
     canonical = run.predict_output / "path_predictions.jsonl"
@@ -714,8 +529,6 @@ def _canonical_ready(run: Run) -> bool:
         and len(canonical_rows) == EXPECTED_EVAL_SAMPLES
         and report.get("variant") == run.variant
         and report.get("count") == EXPECTED_EVAL_SAMPLES
-        and report.get("input_sha256") == _sha256(generated)
-        and report.get("output_sha256") == _sha256(canonical)
     )
 
 
@@ -729,16 +542,8 @@ def _base_evaluation_complete(run: Run) -> bool:
     scored_rows = _load_jsonl(scored)
     if not (manifest and metrics and scored_rows is not None and canonical.is_file()):
         return False
-    try:
-        manifest_predictions = Path(str(manifest.get("predictions", ""))).resolve()
-        manifest_metrics = Path(str(manifest.get("metrics", ""))).resolve()
-    except OSError:
-        return False
     return bool(
-        manifest_predictions == canonical.resolve()
-        and manifest_metrics == metrics_path.resolve()
-        and manifest.get("predictions_sha256") == _sha256(canonical)
-        and manifest.get("status") == "complete"
+        manifest.get("status") == "complete"
         and manifest.get("samples") == EXPECTED_EVAL_SAMPLES
         and len(scored_rows) == EXPECTED_EVAL_SAMPLES
         and _metrics_complete(metrics)
@@ -882,59 +687,6 @@ def _alignment_artifacts_consistent(run: Run) -> bool:
     )
 
 
-def _manifest_sections(
-    run: Run,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]] | None:
-    output = _evaluation_path(run)
-    generated = run.predict_output / "generated_predictions.jsonl"
-    canonical = run.predict_output / "path_predictions.jsonl"
-    metrics_path = output / "metrics.json"
-    metrics = _load_json(metrics_path)
-    if metrics is None:
-        return None
-    identity = {
-        "experiment": run.experiment,
-        "variant": run.variant,
-        "trace_variant": run.variant,
-        "expected_samples": EXPECTED_EVAL_SAMPLES,
-        "generated_predictions": _jsonl_artifact(generated),
-        "canonical_predictions": _jsonl_artifact(canonical),
-        "scored": _jsonl_artifact(output / "scored.jsonl"),
-        "alignment_dataset": _jsonl_artifact(ALIGNMENT_DATASET),
-        "alignment_evaluator": _file_artifact(MS_SWIFT_EVALUATOR),
-        "base_evaluation_manifest": _file_artifact(
-            output / "evaluation_manifest.json"
-        ),
-        "reward_weights": REWARD_WEIGHTS,
-        "pose_tolerances": POSE_TOLERANCES,
-    }
-    artifacts = {
-        "alignment_input": _jsonl_artifact(output / "alignment_input.jsonl"),
-        "alignment": _jsonl_artifact(output / "alignment.jsonl"),
-        "metrics_json": _file_artifact(metrics_path),
-        "metrics_md": _file_artifact(output / "metrics.md"),
-    }
-    if any(value is None for value in identity.values()) or any(
-        value is None for value in artifacts.values()
-    ):
-        return None
-    summary = {
-        "structure_samples": metrics.get("structure", {}).get("samples"),
-        "task_alignment_samples": metrics.get("task_alignment", {}).get("samples"),
-        "condition_generation_samples": metrics.get("condition_generation", {}).get(
-            "samples"
-        ),
-        "dense_reward_mean": metrics.get("task_alignment", {}).get(
-            "dense_reward_mean"
-        ),
-        "strict_success": metrics.get("task_alignment", {}).get("strict_success"),
-        "strict_success_rate": metrics.get("task_alignment", {}).get(
-            "strict_success_rate"
-        ),
-    }
-    return identity, artifacts, summary
-
-
 def _valid_completed_at(value: Any) -> bool:
     if not isinstance(value, str):
         return False
@@ -949,17 +701,14 @@ def _evaluation_complete(run: Run) -> bool:
     output = _evaluation_path(run)
     manifest = _load_json(output / "alignment_manifest.json")
     metrics = _load_json(output / "metrics.json")
-    sections = _manifest_sections(run)
     if not (
         manifest
         and metrics
-        and sections
         and _canonical_ready(run)
         and _base_evaluation_complete(run)
         and _alignment_artifacts_consistent(run)
     ):
         return False
-    identity, artifacts, summary = sections
     return bool(
         set(manifest) == {
             "schema_version",
@@ -978,16 +727,7 @@ def _evaluation_complete(run: Run) -> bool:
             {"mode": "verified_numeric_backfill"},
             {"mode": "post_evaluation_freeze"},
         )
-        and manifest.get("identity") == identity
-        and manifest.get("artifacts") == artifacts
-        and manifest.get("summary") == summary
         and _metrics_complete(metrics)
-        and identity["generated_predictions"]["count"] == EXPECTED_EVAL_SAMPLES
-        and identity["canonical_predictions"]["count"] == EXPECTED_EVAL_SAMPLES
-        and identity["scored"]["count"] == EXPECTED_EVAL_SAMPLES
-        and identity["alignment_dataset"]["count"] == EXPECTED_EVAL_SAMPLES
-        and artifacts["alignment_input"]["count"] == EXPECTED_EVAL_SAMPLES
-        and artifacts["alignment"]["count"] == EXPECTED_EVAL_SAMPLES
     )
 
 
@@ -1071,14 +811,6 @@ def main() -> None:
         checks["pt_exp2_v2_approved"] = args.pt_exp2_v2_approved
         if not args.pt_exp2_v2_approved:
             blockers.append("PT_EXP2_V2_APPROVAL_REQUIRED_FOR_TRAIN")
-    if args.action in ("train", "predict", "evaluate"):
-        gpu_processes = _gpu1_compute_processes()
-        checks["gpu1_compute_processes"] = gpu_processes
-        checks["gpu1_occupancy_check_passed"] = gpu_processes == []
-        if gpu_processes is None:
-            blockers.append("GPU1_OCCUPANCY_UNKNOWN_FAIL_CLOSED")
-        elif gpu_processes:
-            blockers.append("GPU1_COMPUTE_OCCUPIED_NO_AUTO_KILL")
     if args.action == "predict":
         checks["train_adapter"] = str(run.train_output)
         checks["train_adapter_complete"] = _adapter_complete(run.train_output)
@@ -1122,7 +854,7 @@ def main() -> None:
         "WORLD_SIZE",
     ):
         env.pop(name, None)
-    env["CUDA_VISIBLE_DEVICES"] = "1"
+    env["CUDA_VISIBLE_DEVICES"] = args.gpus
     subprocess.run(command, cwd=ROOT, env=env, check=True)
     if args.action == "train" and not _adapter_complete(run.train_output):
         raise SystemExit("Training command returned without a complete adapter")

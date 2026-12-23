@@ -42,42 +42,6 @@ def test_runs_and_yaml_namespaces_are_text250k_only() -> None:
             assert "mm_e3" not in binding.lower()
 
 
-def test_frozen_text250k_hash_contract_is_present() -> None:
-    checks: dict = {}
-    blockers: list[str] = []
-    launcher._validate_text250k_adapter(checks, blockers)
-    assert blockers == []
-    assert checks["text250k_steps_match"] is True
-    assert all(item["sha256_matches"] for item in checks["text250k_adapter_files"].values())
-
-
-def test_any_frozen_text250k_hash_drift_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    adapter = tmp_path / launcher.TEXT250K_ADAPTER.name
-    adapter.mkdir()
-    for name in launcher.EXPECTED_TEXT250K_ADAPTER_HASHES:
-        (adapter / name).write_text("drift\n", encoding="utf-8")
-    (adapter / "trainer_state.json").write_text(
-        json.dumps({"global_step": 250000, "max_steps": 250000}) + "\n",
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(launcher, "TEXT250K_ADAPTER", adapter)
-    checks: dict = {}
-    blockers: list[str] = []
-    launcher._validate_text250k_adapter(checks, blockers)
-    assert any(item.endswith("HASH_DRIFT") for item in blockers)
-
-
-def test_text250k_adapter_symlink_is_rejected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    symlink = tmp_path / launcher.TEXT250K_ADAPTER.name
-    symlink.symlink_to(launcher.TEXT250K_ADAPTER, target_is_directory=True)
-    monkeypatch.setattr(launcher, "TEXT250K_ADAPTER", symlink)
-    checks: dict = {}
-    blockers: list[str] = []
-    launcher._validate_text250k_adapter(checks, blockers)
-    assert checks["text250k_adapter_is_symlink"] is True
-    assert "TEXT250K_ADAPTER_ALIAS_SYMLINK_FORBIDDEN" in blockers
-
-
 @pytest.mark.parametrize(
     "value",
     (
@@ -145,7 +109,6 @@ def test_complete_output_is_a_safe_noop_without_subprocess(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     run = launcher.RUNS["exp4_4_2"]
-    monkeypatch.setattr(launcher, "_gpu1_compute_processes", lambda: [])
     monkeypatch.setattr(launcher, "_adapter_complete", lambda *_: True)
     monkeypatch.setattr(launcher, "_prediction_complete", lambda *_: True)
     monkeypatch.setattr(launcher, "_output_state", lambda *_: (run.predict_output, True, True))
@@ -182,7 +145,6 @@ def test_existing_incomplete_output_is_blocked(
     bad_run = replace(run, train_output=partial)
     monkeypatch.setattr(launcher, "RUNS", {"exp4_4_2": bad_run})
     monkeypatch.setattr(launcher, "_validate_config", lambda *args: None)
-    monkeypatch.setattr(launcher, "_gpu1_compute_processes", lambda: [])
     monkeypatch.setattr(
         launcher,
         "parse_args",

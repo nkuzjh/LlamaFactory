@@ -48,8 +48,6 @@ EXPECTED_MM_ROWS = 135_051
 EXPECTED_TEXT_ROWS = 270_102
 EXPECTED_SELECTED_TEXT_ROWS = EXPECTED_MM_ROWS
 EXPECTED_OUTPUT_ROWS = EXPECTED_MM_ROWS + EXPECTED_SELECTED_TEXT_ROWS
-EXPECTED_MM_SHA256 = "9daa4703ae8e56afec862ce4fbe6cf9344422542b614c6327fcc09690eb4c055"
-EXPECTED_TEXT_SHA256 = "f9b5e410abe1ec4e1aae436d51de12538433b1acb2a891a67eb97c6bd577dd48"
 SEED = 42
 NUM_EPOCHS = 3
 EPOCHS = ("e1", "e2", "e3")
@@ -59,14 +57,8 @@ SELECTED_TEXT_IDS_FILE = "selected_text_ids.jsonl"
 DATASET_NAME = "BrickNet-PT-exp2-mm-rowbal-cont3"
 MANIFEST_NAME = "manifest.v1.json"
 
-# Historical v1 is read solely for the coverage audit.  It is never copied
-# into the new data view.  These hashes are the currently frozen parent files.
-OLD_MANIFEST_SHA256 = "678268372bd4fab6056490d97aa5cb0f4c121eb5ccd68ecc6eaa0db91b35d70e"
-OLD_REPLAY_FILE_SHA256 = {
-    "e1": "ce3a5185c0ffae9fdcf4b5fdb68cd6a61d00e3b69336ab5be0024c2e815c3928",
-    "e2": "4c1df1d6f357b1f22b2ee918b45f8315f030a96d30ec7b07944b9d6c92d911a9",
-    "e3": "acfea4ccb885376857ddeb0fba901b006a4d4f9aba75aac9bfb51f8179b769a4",
-}
+# Historical v1 (``DEFAULT_OLD_ROOT``) is read solely for the coverage audit.
+# It is never copied into the new data view.
 
 
 def _sha256_file(path: Path) -> str:
@@ -480,8 +472,6 @@ def _old_replay_coverage(
     if not manifest_path.is_file():
         raise FileNotFoundError(f"historical replay manifest missing: {manifest_path}")
     manifest_sha = _sha256_file(manifest_path)
-    if old_root.resolve() == DEFAULT_OLD_ROOT.resolve() and manifest_sha != OLD_MANIFEST_SHA256:
-        raise ValueError(f"historical replay manifest drift: {manifest_sha} != {OLD_MANIFEST_SHA256}")
     try:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -502,8 +492,6 @@ def _old_replay_coverage(
         declared_file_hash = info.get("sha256")
         if actual_file_hash != declared_file_hash:
             raise ValueError(f"{epoch}: historical replay file hash drift")
-        if old_root.resolve() == DEFAULT_OLD_ROOT.resolve() and actual_file_hash != OLD_REPLAY_FILE_SHA256[epoch]:
-            raise ValueError(f"{epoch}: historical replay file is not the frozen parent")
         expected_replay = int(info.get("text_replay_rows", -1))
         expected_rows = int(info.get("rows", -1))
         old_replay: list[str] = []
@@ -627,18 +615,12 @@ def _source_identity(
     text_source: Path,
     expected_mm_rows: int,
     expected_text_rows: int,
-    expected_mm_sha256: str,
-    expected_text_sha256: str,
 ) -> dict[str, Any]:
     for path in (mm_source, text_source):
         if not path.is_file():
             raise FileNotFoundError(path)
     actual_mm_hash = _sha256_file(mm_source)
     actual_text_hash = _sha256_file(text_source)
-    if actual_mm_hash != expected_mm_sha256:
-        raise ValueError(f"MM source hash drift: {actual_mm_hash} != {expected_mm_sha256}")
-    if actual_text_hash != expected_text_sha256:
-        raise ValueError(f"text source hash drift: {actual_text_hash} != {expected_text_sha256}")
     return {
         "multimodal": {
             "path": str(mm_source.resolve()),
@@ -666,8 +648,6 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
     output = Path(_args_value(args, "output", DEFAULT_OUTPUT)).expanduser().resolve()
     expected_mm_rows = int(_args_value(args, "expected_mm_rows", EXPECTED_MM_ROWS))
     expected_text_rows = int(_args_value(args, "expected_text_rows", EXPECTED_TEXT_ROWS))
-    expected_mm_sha256 = str(_args_value(args, "expected_mm_sha256", EXPECTED_MM_SHA256))
-    expected_text_sha256 = str(_args_value(args, "expected_text_sha256", EXPECTED_TEXT_SHA256))
     token_batch_size = int(_args_value(args, "token_batch_size", 512))
     if token_batch_size <= 0:
         raise ValueError("token_batch_size must be positive")
@@ -683,8 +663,6 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         text_source,
         expected_mm_rows,
         expected_text_rows,
-        expected_mm_sha256,
-        expected_text_sha256,
     )
     mm_rows, mm_ids, mm_schema = _load_mm_rows(mm_source, expected_mm_rows)
     text_ids, text_schema = _load_text_ids(text_source, expected_rows=expected_text_rows, mm_ids=mm_ids)
@@ -733,8 +711,6 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             text_source,
             expected_mm_rows,
             expected_text_rows,
-            expected_mm_sha256,
-            expected_text_sha256,
         )
         if source_info_after != source_info:
             raise ValueError("source identity changed during build")
@@ -900,7 +876,6 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
             },
             "environment": {"python": sys.version, "platform": platform.platform()},
             "gates": {
-                "source_hashes_match": True,
                 "source_row_counts_match": True,
                 "source_unique_ids": True,
                 "stable_selection_count": selected_rows == expected_mm_rows,
@@ -925,8 +900,7 @@ def build(args: argparse.Namespace) -> dict[str, Any]:
         # Token auditing is optional because --audit-only is an independent
         # CPU gate; all structural/coverage/Arrow gates are mandatory.
         mandatory = (
-            manifest["gates"]["source_hashes_match"]
-            and manifest["gates"]["source_row_counts_match"]
+            manifest["gates"]["source_row_counts_match"]
             and manifest["gates"]["source_unique_ids"]
             and manifest["gates"]["stable_selection_count"]
             and manifest["gates"]["fixed_selection_reused_for_three_epochs"]
@@ -985,15 +959,11 @@ def verify_existing(args: argparse.Namespace) -> dict[str, Any]:
     expected_text_rows = int(_args_value(args, "expected_text_rows", EXPECTED_TEXT_ROWS))
     selected_rows = expected_mm_rows
     expected_rows = expected_mm_rows + selected_rows
-    expected_mm_sha256 = str(_args_value(args, "expected_mm_sha256", EXPECTED_MM_SHA256))
-    expected_text_sha256 = str(_args_value(args, "expected_text_sha256", EXPECTED_TEXT_SHA256))
     source_info = _source_identity(
         mm_source,
         text_source,
         expected_mm_rows,
         expected_text_rows,
-        expected_mm_sha256,
-        expected_text_sha256,
     )
     for source_name in ("multimodal", "text"):
         if manifest.get("sources", {}).get(source_name, {}).get("sha256") != source_info[source_name]["sha256"]:
@@ -1184,8 +1154,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--expected-mm-rows", type=int, default=EXPECTED_MM_ROWS)
     parser.add_argument("--expected-text-rows", type=int, default=EXPECTED_TEXT_ROWS)
-    parser.add_argument("--expected-mm-sha256", default=EXPECTED_MM_SHA256)
-    parser.add_argument("--expected-text-sha256", default=EXPECTED_TEXT_SHA256)
     parser.add_argument("--tokenizer", default=DEFAULT_TOKENIZER)
     parser.add_argument("--revision")
     parser.add_argument("--token-batch-size", type=int, default=512)

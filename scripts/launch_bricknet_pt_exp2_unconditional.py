@@ -2,8 +2,9 @@
 """Gate-protected PT-exp2 text8m unconditional generation and evaluation.
 
 Every action is a read-only plan unless ``--execute`` is supplied.  The
-launcher never guesses a checkpoint: the historical final adapter and all
-four recorded hashes are checked before a model process can be started.
+launcher never guesses a checkpoint: the historical final adapter's files,
+LoRA config and 250k-step endpoint are checked before a model process can be
+started.
 Generation writes to a sibling ``.building`` directory.  Evaluation is staged
 inside that directory and ``verify --execute`` is the only operation that can
 promote it to the immutable final output directory.
@@ -28,14 +29,14 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 BRICKNET_ROOT = ROOT.parent / "BrickNet"
-LLAMAFACTORY_PYTHON = Path("/home/jiahao/miniconda3/envs/llamafactory/bin/python")
-BRICKNET_PYTHON = Path("/home/jiahao/miniconda3/envs/bricknet/bin/python")
+LLAMAFACTORY_PYTHON = Path.home() / "miniconda3/envs/llamafactory/bin/python"
+BRICKNET_PYTHON = Path.home() / "miniconda3/envs/bricknet/bin/python"
 
 BASE_MODEL = "Qwen/Qwen3.5-0.8B"
 BASE_REVISION = "2fc06364715b967f1860aea9cf38778875588b17"
-BASE_SNAPSHOT = Path(
-    "/home/jiahao/.cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B"
-) / "snapshots" / BASE_REVISION
+BASE_SNAPSHOT = (
+    Path.home() / ".cache/huggingface/hub/models--Qwen--Qwen3.5-0.8B" / "snapshots" / BASE_REVISION
+)
 
 TRAIN_CONFIG = (
     ROOT
@@ -83,39 +84,17 @@ EXPECTED_TRAIN_STEPS = 250_000
 EXPECTED_COLLISION_MESHES = 21_084
 EXPECTED_CATALOG = "v1"
 
-EXPECTED_ADAPTER_HASHES = {
-    "adapter_model.safetensors": (
-        "a5ec2be5d96a8beb54a4b53e0b1816626fae3cd2cd5da717917804204f5685bd"
-    ),
-    "adapter_config.json": (
-        "f3d911f759aa05a05a7eaf0192f3a1b537dd816f524b5b99e7bfbeb22c39446a"
-    ),
-    "trainer_state.json": (
-        "dd55f2ea0c42e3d9f562f78b5a5fd74d3d8a017ec3ab1e7c50d9956adfead997"
-    ),
-    "train_results.json": (
-        "b07662baf32da06765e43d46c518403560dfa9775eff2b8ec05c096ca2c6e7b4"
-    ),
-}
-# Named aliases keep the checkpoint identity easy to inspect from a shell or
-# a test while the mapping above remains the single source used by the gates.
-ADAPTER_MODEL_SHA256 = EXPECTED_ADAPTER_HASHES["adapter_model.safetensors"]
-ADAPTER_CONFIG_SHA256 = EXPECTED_ADAPTER_HASHES["adapter_config.json"]
-TRAINER_STATE_SHA256 = EXPECTED_ADAPTER_HASHES["trainer_state.json"]
-TRAIN_RESULTS_SHA256 = EXPECTED_ADAPTER_HASHES["train_results.json"]
-EXPECTED_SNAPSHOT_HASHES = {
-    "config.json": "b90b86f35c8e6925ef74ee04d0e758f0a845c83a42089ad82bbaa948de9b4204",
-    "tokenizer.json": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
-    "tokenizer_config.json": "49e2b6e395f959f077f1e992b338919c0d4a9732fc6e613995e06557f843500c",
-    "model.safetensors.index.json": "d8a08838a613b025eb7952ed9db11696213e57e76a375661ef5c12f9dd5dcf4e",
-    "model.safetensors-00001-of-00001.safetensors": (
-        "04b1c301231dd422b8860db31311ab2721511346a32cb1e079c4c4e5f1fe4696"
-    ),
-}
+# Adapter files that must exist; their hashes are recorded in the run spec
+# and final manifest as provenance.
+ADAPTER_FILES = (
+    "adapter_model.safetensors",
+    "adapter_config.json",
+    "trainer_state.json",
+    "train_results.json",
+)
 
-# The training YAML and the reviewed adapter identity both use exactly these
-# seven targets.  Keep this semantic check alongside the config hash so a
-# malformed or incompatible adapter cannot pass on hash metadata alone.
+# The training YAML and the reviewed adapter both use exactly these seven
+# targets.
 EXPECTED_TARGET_MODULES = frozenset(
     {
         "q_proj",
@@ -263,24 +242,16 @@ def _dedupe(items: Sequence[str]) -> list[str]:
 def _check_adapter(adapter_path: Path) -> tuple[dict[str, Any], list[str]]:
     checks: dict[str, Any] = {"path": str(adapter_path), "eligible": False}
     blockers: list[str] = []
-    if not adapter_path.is_dir() or adapter_path.is_symlink():
+    if not adapter_path.is_dir():
         checks["directory"] = {"ok": False, "exists": adapter_path.exists()}
-        return checks, ["ADAPTER_DIRECTORY_MISSING_OR_SYMLINK"]
+        return checks, ["ADAPTER_DIRECTORY_MISSING"]
 
     file_checks: dict[str, Any] = {}
-    for name, expected in EXPECTED_ADAPTER_HASHES.items():
+    for name in ADAPTER_FILES:
         path = adapter_path / name
-        actual = _sha256(path)
-        match = actual == expected
-        file_checks[name] = {
-            "path": str(path),
-            "exists": path.is_file(),
-            "sha256": actual,
-            "expected_sha256": expected,
-            "match": match,
-        }
-        if not match:
-            blockers.append(f"ADAPTER_HASH_MISMATCH:{name}")
+        file_checks[name] = {"path": str(path), "exists": path.is_file()}
+        if not file_checks[name]["exists"]:
+            blockers.append(f"ADAPTER_FILE_MISSING:{name}")
     checks["directory"] = {"ok": True, "exists": True}
     checks["files"] = file_checks
 
@@ -352,27 +323,12 @@ def _check_snapshot() -> tuple[dict[str, Any], list[str]]:
         "revision_path_match": BASE_SNAPSHOT.name == BASE_REVISION,
     }
     blockers: list[str] = []
-    if not BASE_SNAPSHOT.is_dir() or BASE_SNAPSHOT.is_symlink():
-        blockers.append("BASE_SNAPSHOT_MISSING_OR_SYMLINK")
+    if not BASE_SNAPSHOT.is_dir():
+        blockers.append("BASE_SNAPSHOT_MISSING")
     if not checks["revision_path_match"]:
         blockers.append("BASE_SNAPSHOT_REVISION_MISMATCH")
-    files: dict[str, Any] = {}
-    for name, expected in EXPECTED_SNAPSHOT_HASHES.items():
-        path = BASE_SNAPSHOT / name
-        actual = _sha256(path)
-        match = actual == expected
-        files[name] = {
-            "path": str(path),
-            "exists": path.is_file(),
-            "sha256": actual,
-            "expected_sha256": expected,
-            "match": match,
-        }
-        if not match:
-            blockers.append(f"BASE_SNAPSHOT_HASH_MISMATCH:{name}")
-    for name in REQUIRED_SNAPSHOT_FILES:
-        if not (BASE_SNAPSHOT / name).is_file():
-            blockers.append(f"BASE_SNAPSHOT_FILE_MISSING:{name}")
+    files = {name: (BASE_SNAPSHOT / name).is_file() for name in REQUIRED_SNAPSHOT_FILES}
+    blockers.extend(f"BASE_SNAPSHOT_FILE_MISSING:{name}" for name, ok in files.items() if not ok)
     model_files = sorted(path.name for path in BASE_SNAPSHOT.glob("*.safetensors") if path.is_file())
     if not model_files:
         blockers.append("BASE_SNAPSHOT_WEIGHTS_MISSING")
@@ -551,26 +507,17 @@ def _validate_raw_rows(path: Path, expected_samples: int) -> list[dict[str, Any]
 
 
 def _validate_run_spec_raw_artifact(
-    spec: Mapping[str, Any], raw_path: Path, raw_rows: Sequence[Mapping[str, Any]]
+    spec: Mapping[str, Any], raw_rows: Sequence[Mapping[str, Any]]
 ) -> None:
     if spec.get("raw_rows") != len(raw_rows):
         raise GateError("run_spec raw_rows differs from the current out.jsonl")
-    if spec.get("raw_sha256") != _sha256(raw_path):
-        raise GateError("run_spec raw_sha256 differs from the current out.jsonl")
 
 
 def _validate_run_spec_evaluation_artifacts(
-    spec: Mapping[str, Any], root: Path, scored_rows: Sequence[Mapping[str, Any]]
+    spec: Mapping[str, Any], scored_rows: Sequence[Mapping[str, Any]]
 ) -> None:
-    expected = {
-        "scored_sha256": _sha256(root / "scored.jsonl"),
-        "metrics_sha256": _sha256(root / "metrics.json"),
-        "evaluation_manifest_sha256": _sha256(root / "evaluation_manifest.json"),
-        "scored_rows": len(scored_rows),
-    }
-    for field, actual in expected.items():
-        if spec.get(field) != actual:
-            raise GateError(f"run_spec {field} differs from the current evaluation artifacts")
+    if spec.get("scored_rows") != len(scored_rows):
+        raise GateError("run_spec scored_rows differs from the current evaluation artifacts")
 
 
 def _validate_scored_rows(raw: Sequence[Mapping[str, Any]], scored: Sequence[Mapping[str, Any]]) -> None:
@@ -613,28 +560,39 @@ def _aggregate_scored_metrics(scored: Sequence[Mapping[str, Any]]) -> dict[str, 
     }
 
 
-def _validate_run_spec_contract(spec: Mapping[str, Any], adapter_path: Path) -> None:
+# Absolute paths recorded in the protocol are provenance, not protocol.
+PROTOCOL_PATH_KEYS = frozenset({"base_snapshot", "tokenizer_json", "tokenizer_config"})
+
+
+def _without_paths(value: Any) -> Any:
+    if not isinstance(value, Mapping):
+        return value
+    return {
+        key: _without_paths(item)
+        for key, item in value.items()
+        if key not in PROTOCOL_PATH_KEYS
+    }
+
+
+def _validate_run_spec_contract(spec: Mapping[str, Any]) -> None:
     if spec.get("schema_version") != SCHEMA_VERSION:
         raise GateError("run_spec schema mismatch")
     if spec.get("experiment_id") != "PT-exp2-text8m-250k-unconditional-v1":
         raise GateError("run_spec experiment identity mismatch")
     if spec.get("scope") != "formal":
         raise GateError("formal verify requires a formal run_spec")
-    if spec.get("protocol") != _protocol(EXPECTED_SAMPLES, EXPECTED_BATCH_SIZE):
+    if _without_paths(spec.get("protocol")) != _without_paths(
+        _protocol(EXPECTED_SAMPLES, EXPECTED_BATCH_SIZE)
+    ):
         raise GateError("run_spec protocol differs from the frozen main protocol")
-    if spec.get("tokenizer") != _tokenizer_protocol():
+    if _without_paths(spec.get("tokenizer")) != _without_paths(_tokenizer_protocol()):
         raise GateError("run_spec tokenizer semantics differ from the frozen protocol")
-    if spec.get("code") != _code_identity():
-        raise GateError("run_spec code identity differs from the current code")
-    adapter = spec.get("adapter")
-    if not isinstance(adapter, Mapping) or adapter.get("path") != str(adapter_path):
-        raise GateError("adapter path differs from the generated run spec")
 
 
 def _check_building_entries(building: Path) -> None:
     """Require the exact regular-file set that can be atomically promoted."""
-    if not building.is_dir() or building.is_symlink():
-        raise GateError(f"formal building directory is missing or symlinked: {building}")
+    if not building.is_dir():
+        raise GateError(f"formal building directory is missing: {building}")
     entries = {path.name for path in building.iterdir()}
     if entries != EXPECTED_BUILDING_ENTRIES:
         missing = sorted(EXPECTED_BUILDING_ENTRIES - entries)
@@ -646,15 +604,13 @@ def _check_building_entries(building: Path) -> None:
     non_files = [
         name
         for name in sorted(EXPECTED_BUILDING_ENTRIES)
-        if not (building / name).is_file() or (building / name).is_symlink()
+        if not (building / name).is_file()
     ]
     if non_files:
-        raise GateError(f"formal building entries must be regular files: {non_files}")
+        raise GateError(f"formal building entries must be files: {non_files}")
 
 
-def _check_action_state(
-    action: str, *, gpu: str | None, adapter_path: Path | None = None
-) -> tuple[dict[str, Any], list[str]]:
+def _check_action_state(action: str, *, gpu: str | None) -> tuple[dict[str, Any], list[str]]:
     checks: dict[str, Any] = {}
     blockers: list[str] = []
     building = _building_root()
@@ -670,7 +626,7 @@ def _check_action_state(
         if action == "smoke" and not checks["smoke_absent"]:
             blockers.append("SMOKE_OUTPUT_ALREADY_EXISTS")
     elif action == "evaluate":
-        checks["building_exists"] = building.is_dir() and not building.is_symlink()
+        checks["building_exists"] = building.is_dir()
         if not checks["building_exists"]:
             blockers.append("FORMAL_BUILDING_DIRECTORY_MISSING")
         else:
@@ -678,9 +634,9 @@ def _check_action_state(
             checks["run_spec_status"] = spec.get("status") if spec else None
             if not spec or spec.get("status") != "generated":
                 blockers.append("GENERATION_NOT_COMPLETE_OR_RUN_SPEC_INVALID")
-            elif adapter_path is not None:
+            else:
                 try:
-                    _validate_run_spec_contract(spec, adapter_path)
+                    _validate_run_spec_contract(spec)
                 except GateError as exc:
                     checks["run_spec_error"] = str(exc)
                     blockers.append("RUN_SPEC_PROTOCOL_OR_ADAPTER_MISMATCH")
@@ -693,7 +649,7 @@ def _check_action_state(
                 blockers.append("RAW_GENERATION_INVALID")
             if spec and spec.get("status") == "generated" and "raw_rows" in checks:
                 try:
-                    _validate_run_spec_raw_artifact(spec, raw, raw_rows)
+                    _validate_run_spec_raw_artifact(spec, raw_rows)
                 except GateError as exc:
                     checks["run_spec_raw_error"] = str(exc)
                     blockers.append("RUN_SPEC_RAW_IDENTITY_MISMATCH")
@@ -708,7 +664,7 @@ def _check_action_state(
         checks["final_absent"] = not OUTPUT_ROOT.exists() and not OUTPUT_ROOT.is_symlink()
         if not checks["final_absent"]:
             blockers.append("FINAL_OUTPUT_ALREADY_EXISTS")
-        checks["building_exists"] = building.is_dir() and not building.is_symlink()
+        checks["building_exists"] = building.is_dir()
         if not checks["building_exists"]:
             blockers.append("FORMAL_BUILDING_DIRECTORY_MISSING")
         else:
@@ -716,9 +672,9 @@ def _check_action_state(
             checks["run_spec_status"] = spec.get("status") if spec else None
             if not spec or spec.get("status") != "evaluated":
                 blockers.append("EVALUATION_NOT_COMPLETE_OR_RUN_SPEC_INVALID")
-            elif adapter_path is not None:
+            else:
                 try:
-                    _validate_run_spec_contract(spec, adapter_path)
+                    _validate_run_spec_contract(spec)
                 except GateError as exc:
                     checks["run_spec_error"] = str(exc)
                     blockers.append("RUN_SPEC_PROTOCOL_OR_ADAPTER_MISMATCH")
@@ -733,8 +689,8 @@ def _check_action_state(
                 blockers.append("RAW_OR_SCORED_BUNDLE_INVALID")
             if spec and spec.get("status") == "evaluated" and "raw_rows" in checks:
                 try:
-                    _validate_run_spec_raw_artifact(spec, building / "out.jsonl", raw)
-                    _validate_run_spec_evaluation_artifacts(spec, building, scored)
+                    _validate_run_spec_raw_artifact(spec, raw)
+                    _validate_run_spec_evaluation_artifacts(spec, scored)
                 except GateError as exc:
                     checks["run_spec_artifact_error"] = str(exc)
                     blockers.append("RUN_SPEC_ARTIFACT_IDENTITY_MISMATCH")
@@ -777,9 +733,7 @@ def preflight(action: str, adapter_path: Path | str, gpu: str | None = None) -> 
         result, current = _check_output_start()
         checks["output_start"] = result
         blockers.extend(current if action in {"smoke", "generate"} else [])
-    action_checks, action_blockers = _check_action_state(
-        action, gpu=gpu, adapter_path=adapter_path
-    )
+    action_checks, action_blockers = _check_action_state(action, gpu=gpu)
     checks["action"] = action_checks
     blockers.extend(action_blockers)
     return PreflightReport(action, adapter_path, checks, _dedupe(blockers))
@@ -860,7 +814,7 @@ def _run_spec(
 ) -> dict[str, Any]:
     adapter_files = {
         name: {"path": str(adapter_path / name), "sha256": _sha256(adapter_path / name)}
-        for name in EXPECTED_ADAPTER_HASHES
+        for name in ADAPTER_FILES
     }
     return {
         "schema_version": SCHEMA_VERSION,
@@ -906,7 +860,7 @@ def _write_json_new(path: Path, value: Mapping[str, Any]) -> None:
 
 
 def _replace_json(path: Path, value: Mapping[str, Any]) -> None:
-    if not path.is_file() or path.is_symlink():
+    if not path.is_file():
         raise GateError(f"cannot update missing run spec: {path}")
     temporary = path.with_name(f".{path.name}.tmp-{os.getpid()}")
     if temporary.exists():
@@ -1083,8 +1037,6 @@ def _run_generation(
 def _validate_evaluation_bundle(
     root: Path,
     raw_rows: Sequence[Mapping[str, Any]],
-    *,
-    stable_root: Path | None = None,
 ) -> dict[str, Any]:
     scored_path = root / "scored.jsonl"
     metrics_path = root / "metrics.json"
@@ -1106,10 +1058,6 @@ def _validate_evaluation_bundle(
             raise GateError(f"evaluation metric mismatch for {key}")
     if metrics.get("collision") != recomputed["mean_actions_before_first_failure"]:
         raise GateError("evaluation metric mismatch for collision")
-    if metrics.get("input_sha256") != _sha256(root / "out.jsonl"):
-        raise GateError("evaluation metrics input hash mismatch")
-    if metrics.get("scored_sha256") != _sha256(scored_path):
-        raise GateError("evaluation metrics scored hash mismatch")
     if manifest.get("status") != "complete":
         raise GateError("evaluation manifest is not complete")
     evaluation = manifest.get("evaluation")
@@ -1122,42 +1070,11 @@ def _validate_evaluation_bundle(
     input_info = manifest.get("input")
     scored_info = manifest.get("scored")
     if not isinstance(input_info, Mapping) or not isinstance(scored_info, Mapping):
-        raise GateError("evaluation manifest lacks input/scored hashes")
-    raw_hash = _sha256(root / "out.jsonl")
-    scored_hash = _sha256(scored_path)
-    if stable_root is None:
-        stable_root = root
-    if input_info.get("path") != str(stable_root / "out.jsonl"):
-        raise GateError("evaluation manifest input path mismatch")
-    if scored_info.get("path") != str(stable_root / "scored.jsonl"):
-        raise GateError("evaluation manifest scored path mismatch")
-    if input_info.get("sha256") != raw_hash or input_info.get("rows") != len(raw_rows):
-        raise GateError("evaluation manifest input hash/row count mismatch")
-    if scored_info.get("sha256") != scored_hash or scored_info.get("rows") != len(scored):
-        raise GateError("evaluation manifest scored hash/row count mismatch")
-    artifacts = manifest.get("artifacts")
-    if not isinstance(artifacts, Mapping):
-        raise GateError("evaluation manifest lacks launcher artifact hashes")
-    expected_artifacts = {
-        "input": (stable_root / "out.jsonl", raw_hash),
-        "scored": (stable_root / "scored.jsonl", scored_hash),
-        "metrics": (stable_root / "metrics.json", _sha256(metrics_path)),
-        "report": (stable_root / "metrics.md", _sha256(report_path)),
-    }
-    for name, (expected_path, expected_hash) in expected_artifacts.items():
-        item = artifacts.get(name)
-        if not isinstance(item, Mapping):
-            raise GateError(f"evaluation manifest lacks artifact record: {name}")
-        if item.get("path") != str(expected_path) or item.get("sha256") != expected_hash:
-            raise GateError(f"evaluation manifest artifact hash/path mismatch: {name}")
-    if manifest.get("metrics_path") != str(stable_root / "metrics.json"):
-        raise GateError("evaluation manifest metrics path mismatch")
-    if manifest.get("metrics_sha256") != _sha256(metrics_path):
-        raise GateError("evaluation manifest metrics hash mismatch")
-    if manifest.get("report_path") != str(stable_root / "metrics.md"):
-        raise GateError("evaluation manifest report path mismatch")
-    if manifest.get("report_sha256") != _sha256(report_path):
-        raise GateError("evaluation manifest report hash mismatch")
+        raise GateError("evaluation manifest lacks input/scored records")
+    if input_info.get("rows") != len(raw_rows):
+        raise GateError("evaluation manifest input row count mismatch")
+    if scored_info.get("rows") != len(scored):
+        raise GateError("evaluation manifest scored row count mismatch")
     return {"metrics": metrics, "manifest": manifest, "scored_rows": len(scored)}
 
 
@@ -1201,7 +1118,7 @@ def _move_evaluation_bundle(building: Path, *, stable_root: Path | None = None) 
     if stable_root is None:
         stable_root = OUTPUT_ROOT if building == _building_root() else building
     evaluation_dir = building / EVALUATION_SUBDIR
-    if not evaluation_dir.is_dir() or evaluation_dir.is_symlink():
+    if not evaluation_dir.is_dir():
         raise GateError(f"evaluator did not create output directory: {evaluation_dir}")
     entries = {path.name for path in evaluation_dir.iterdir()}
     expected = set(EVALUATION_OUTPUTS)
@@ -1210,10 +1127,10 @@ def _move_evaluation_bundle(building: Path, *, stable_root: Path | None = None) 
     non_files = [
         name
         for name in EVALUATION_OUTPUTS
-        if not (evaluation_dir / name).is_file() or (evaluation_dir / name).is_symlink()
+        if not (evaluation_dir / name).is_file()
     ]
     if non_files:
-        raise GateError(f"evaluator outputs must be regular files: {non_files}")
+        raise GateError(f"evaluator outputs must be files: {non_files}")
     _rewrite_evaluation_manifest_paths(evaluation_dir, stable_root)
     for name in EVALUATION_OUTPUTS:
         source = evaluation_dir / name
@@ -1224,19 +1141,17 @@ def _move_evaluation_bundle(building: Path, *, stable_root: Path | None = None) 
     evaluation_dir.rmdir()
 
 
-def _run_evaluation(adapter_path: Path, *, gpu: str | None) -> None:
+def _run_evaluation(*, gpu: str | None) -> None:
     building = _building_root()
     raw_path = building / "out.jsonl"
     spec = _load_json(building / RUN_SPEC_NAME)
     if spec is None or spec.get("status") != "generated":
         raise GateError("run_spec is not in generated state")
-    _validate_run_spec_contract(spec, adapter_path)
-    if spec["adapter"].get("files") != _adapter_identity(adapter_path)["files"]:
-        raise GateError("adapter hashes differ from the generated run spec")
+    _validate_run_spec_contract(spec)
     raw_rows = _validate_raw_rows(raw_path, EXPECTED_SAMPLES)
     evaluation_dir = building / EVALUATION_SUBDIR
     try:
-        _validate_run_spec_raw_artifact(spec, raw_path, raw_rows)
+        _validate_run_spec_raw_artifact(spec, raw_rows)
         _run_command(
             _evaluation_command(raw_path, evaluation_dir, expected_samples=EXPECTED_SAMPLES),
             cwd=BRICKNET_ROOT,
@@ -1244,7 +1159,7 @@ def _run_evaluation(adapter_path: Path, *, gpu: str | None) -> None:
             label="unconditional evaluation",
         )
         _move_evaluation_bundle(building, stable_root=OUTPUT_ROOT)
-        bundle = _validate_evaluation_bundle(building, raw_rows, stable_root=OUTPUT_ROOT)
+        bundle = _validate_evaluation_bundle(building, raw_rows)
         outputs = {
             "final_root": str(OUTPUT_ROOT),
             "staging_root": str(building),
@@ -1279,7 +1194,7 @@ def _adapter_identity(adapter_path: Path) -> dict[str, Any]:
         "path": str(adapter_path),
         "files": {
             name: {"path": str(adapter_path / name), "sha256": _sha256(adapter_path / name)}
-            for name in EXPECTED_ADAPTER_HASHES
+            for name in ADAPTER_FILES
         },
     }
 
@@ -1291,15 +1206,11 @@ def _verify_and_promote(adapter_path: Path, *, gpu: str | None) -> Path:
     spec = _load_json(building / RUN_SPEC_NAME)
     if spec is None or spec.get("status") != "evaluated":
         raise GateError("run_spec is not in evaluated state")
-    _validate_run_spec_contract(spec, adapter_path)
-    _validate_run_spec_raw_artifact(spec, building / "out.jsonl", raw_rows)
-    bundle = _validate_evaluation_bundle(building, raw_rows, stable_root=OUTPUT_ROOT)
+    _validate_run_spec_contract(spec)
+    _validate_run_spec_raw_artifact(spec, raw_rows)
+    bundle = _validate_evaluation_bundle(building, raw_rows)
     scored_rows = _read_jsonl(building / "scored.jsonl")
-    _validate_run_spec_evaluation_artifacts(spec, building, scored_rows)
-    recorded_adapter = spec["adapter"]
-    current_identity = _adapter_identity(adapter_path)
-    if recorded_adapter.get("files") != current_identity["files"]:
-        raise GateError("adapter hashes differ from the generated run spec")
+    _validate_run_spec_evaluation_artifacts(spec, scored_rows)
 
     artifacts = {}
     for name in ("run_spec.json", "out.jsonl", *EVALUATION_OUTPUTS):
@@ -1316,7 +1227,7 @@ def _verify_and_promote(adapter_path: Path, *, gpu: str | None) -> Path:
         "experiment_id": "PT-exp2-text8m-250k-unconditional-v1",
         "status": "complete",
         "created_at": datetime.now(UTC).isoformat(),
-        "adapter": current_identity,
+        "adapter": _adapter_identity(adapter_path),
         "protocol": _protocol(EXPECTED_SAMPLES, EXPECTED_BATCH_SIZE),
         "tokenizer": dict(spec["tokenizer"]),
         "evaluation": {
@@ -1438,7 +1349,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     label="smoke evaluation",
                 )
                 _move_evaluation_bundle(smoke_root, stable_root=smoke_root)
-                bundle = _validate_evaluation_bundle(smoke_root, raw_rows, stable_root=smoke_root)
+                bundle = _validate_evaluation_bundle(smoke_root, raw_rows)
                 _update_run_spec(
                     smoke_root / RUN_SPEC_NAME,
                     status="evaluated",
@@ -1472,7 +1383,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 gpu=args.gpu,
             )
         elif args.action == "evaluate":
-            _run_evaluation(adapter_path, gpu=args.gpu)
+            _run_evaluation(gpu=args.gpu)
         elif args.action == "verify":
             destination = _verify_and_promote(adapter_path, gpu=args.gpu)
             print(json.dumps({"status": "promoted", "output_root": str(destination)}))

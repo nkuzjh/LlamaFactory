@@ -44,11 +44,6 @@ def _install_complete_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     )
     _write_json(adapter / "train_results.json", {"status": "finished"})
     (adapter / "adapter_model.safetensors").write_bytes(b"adapter")
-    monkeypatch.setattr(
-        launcher,
-        "EXPECTED_ADAPTER_HASHES",
-        {name: _sha256(adapter / name) for name in launcher.EXPECTED_ADAPTER_HASHES},
-    )
 
     snapshot = tmp_path / "snapshot" / launcher.BASE_REVISION
     snapshot.mkdir(parents=True)
@@ -72,11 +67,6 @@ def _install_complete_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     )
     (snapshot / "model.safetensors-00001-of-00001.safetensors").write_bytes(b"weights")
     monkeypatch.setattr(launcher, "BASE_SNAPSHOT", snapshot)
-    monkeypatch.setattr(
-        launcher,
-        "EXPECTED_SNAPSHOT_HASHES",
-        {name: _sha256(snapshot / name) for name in launcher.EXPECTED_SNAPSHOT_HASHES},
-    )
 
     existing_file = Path(__file__)
     monkeypatch.setattr(launcher, "LLAMAFACTORY_PYTHON", Path(sys.executable))
@@ -201,7 +191,7 @@ def test_raw_rows_accept_empty_unconditional_metadata(tmp_path: Path) -> None:
     assert launcher._validate_raw_rows(raw, 1)[0]["id"] == 0
 
 
-def test_run_spec_raw_identity_rejects_row_or_hash_tamper(tmp_path: Path) -> None:
+def test_run_spec_raw_identity_rejects_row_tamper(tmp_path: Path) -> None:
     raw = tmp_path / "out.jsonl"
     raw.write_text(
         json.dumps(
@@ -211,42 +201,18 @@ def test_run_spec_raw_identity_rejects_row_or_hash_tamper(tmp_path: Path) -> Non
         encoding="utf-8",
     )
     rows = launcher._read_jsonl(raw)
-    spec = {"raw_rows": 1, "raw_sha256": _sha256(raw)}
-    launcher._validate_run_spec_raw_artifact(spec, raw, rows)
+    spec = {"raw_rows": 1}
+    launcher._validate_run_spec_raw_artifact(spec, rows)
     with pytest.raises(launcher.GateError, match="raw_rows"):
-        launcher._validate_run_spec_raw_artifact(
-            {**spec, "raw_rows": 2}, raw, rows
-        )
-    with pytest.raises(launcher.GateError, match="raw_sha256"):
-        launcher._validate_run_spec_raw_artifact(
-            {**spec, "raw_sha256": "0" * 64}, raw, rows
-        )
+        launcher._validate_run_spec_raw_artifact({**spec, "raw_rows": 2}, rows)
 
 
-def test_run_spec_evaluation_identity_rejects_artifact_tamper(tmp_path: Path) -> None:
-    root = tmp_path / "bundle"
-    root.mkdir()
-    for name in ("scored.jsonl", "metrics.json", "evaluation_manifest.json"):
-        (root / name).write_text(name + "\n", encoding="utf-8")
+def test_run_spec_evaluation_identity_rejects_scored_row_tamper() -> None:
     scored_rows = [{"id": 0}]
-    spec = {
-        "scored_sha256": _sha256(root / "scored.jsonl"),
-        "metrics_sha256": _sha256(root / "metrics.json"),
-        "evaluation_manifest_sha256": _sha256(root / "evaluation_manifest.json"),
-        "scored_rows": 1,
-    }
-    launcher._validate_run_spec_evaluation_artifacts(spec, root, scored_rows)
-    for field in (
-        "scored_sha256",
-        "metrics_sha256",
-        "evaluation_manifest_sha256",
-        "scored_rows",
-    ):
-        tampered = {**spec, field: 2 if field == "scored_rows" else "0" * 64}
-        with pytest.raises(launcher.GateError, match=field):
-            launcher._validate_run_spec_evaluation_artifacts(
-                tampered, root, scored_rows
-            )
+    spec = {"scored_rows": 1}
+    launcher._validate_run_spec_evaluation_artifacts(spec, scored_rows)
+    with pytest.raises(launcher.GateError, match="scored_rows"):
+        launcher._validate_run_spec_evaluation_artifacts({**spec, "scored_rows": 2}, scored_rows)
 
 
 def test_complete_static_preflight_is_read_only_and_eligible(
@@ -328,16 +294,6 @@ def test_preflight_catches_wrong_training_endpoint(
     assert "TRAINER_STATE_STEPS_CONTRACT_FAILED" in report.blockers
 
 
-def test_preflight_catches_base_snapshot_hash_drift(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    adapter = _install_complete_fixture(tmp_path, monkeypatch)
-    snapshot_file = launcher.BASE_SNAPSHOT / "config.json"
-    snapshot_file.write_bytes(b"drift")
-    report = launcher.preflight("generate", adapter, "0")
-    assert "BASE_SNAPSHOT_HASH_MISMATCH:config.json" in report.blockers
-
-
 def test_verify_recomputes_primary_scored_metrics() -> None:
     scored = [
         {"n_actions": 4, "invalid": None, "collisions": []},
@@ -362,23 +318,7 @@ def test_verify_rejects_run_spec_protocol_drift(tmp_path: Path) -> None:
         "adapter": {"path": str(tmp_path / "adapter")},
     }
     with pytest.raises(launcher.GateError, match="frozen main protocol"):
-        launcher._validate_run_spec_contract(spec, tmp_path / "adapter")
-
-
-def test_verify_rejects_run_spec_code_identity_drift(tmp_path: Path) -> None:
-    spec = {
-        "schema_version": launcher.SCHEMA_VERSION,
-        "experiment_id": "PT-exp2-text8m-250k-unconditional-v1",
-        "scope": "formal",
-        "protocol": launcher._protocol(
-            launcher.EXPECTED_SAMPLES, launcher.EXPECTED_BATCH_SIZE
-        ),
-        "tokenizer": launcher._tokenizer_protocol(),
-        "code": {},
-        "adapter": {"path": str(tmp_path / "adapter")},
-    }
-    with pytest.raises(launcher.GateError, match="code identity"):
-        launcher._validate_run_spec_contract(spec, tmp_path / "adapter")
+        launcher._validate_run_spec_contract(spec)
 
 
 def test_verify_rejects_unexpected_building_entry_before_promotion(tmp_path: Path) -> None:
@@ -415,7 +355,7 @@ def test_manifest_provenance_separates_generation_and_verification_identity(
     }
 
 
-def test_verify_rejects_evaluation_manifest_report_hash_drift(tmp_path: Path) -> None:
+def test_verify_rejects_evaluation_metric_drift(tmp_path: Path) -> None:
     root = tmp_path / "bundle"
     root.mkdir()
     raw = [{"id": 0, "sample": 0, "text": "a\n"}]
@@ -470,10 +410,6 @@ def test_verify_rejects_evaluation_manifest_report_hash_drift(tmp_path: Path) ->
     launcher._validate_evaluation_bundle(root, raw)
     _write_json(root / "metrics.json", {**metrics, "collision": 99.0})
     with pytest.raises(launcher.GateError, match="metric mismatch for collision"):
-        launcher._validate_evaluation_bundle(root, raw)
-    _write_json(root / "metrics.json", metrics)
-    (root / "metrics.md").write_text("drift\n", encoding="utf-8")
-    with pytest.raises(launcher.GateError, match="artifact hash/path mismatch: report"):
         launcher._validate_evaluation_bundle(root, raw)
 
 

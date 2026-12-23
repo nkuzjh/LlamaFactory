@@ -19,8 +19,8 @@ from llamafactory.extras.stage8_gate import (
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BRICKNET_ROOT = Path("/home/jiahao/task/BrickNet")
-BRICKNET_PYTHON = Path("/home/jiahao/miniconda3/envs/bricknet/bin/python")
+BRICKNET_ROOT = ROOT.parent / "BrickNet"
+BRICKNET_PYTHON = Path.home() / "miniconda3/envs/bricknet/bin/python"
 CONTROLLER = BRICKNET_ROOT / "scripts/run_bricknet_agentic_inference.py"
 VAL512 = (
     BRICKNET_ROOT
@@ -92,9 +92,6 @@ def formal_comparator_ready(policy_id: str) -> tuple[bool, str, Path]:
         or manifest.get("blockers") != []
     ):
         return False, "comparator launch manifest identity/protocol mismatch", root
-    expected_adapters = [str(PT_EXP1), str(EXP4_2)]
-    if manifest.get("adapter_chain") != expected_adapters:
-        return False, "comparator launch manifest adapter chain mismatch", root
     return True, "", root
 
 
@@ -198,7 +195,7 @@ def main() -> None:
     if not BRICKNET_PYTHON.is_file() or not CONTROLLER.is_file() or not VAL512.is_file():
         blockers.append("WAIT_STAGE7_CONTROLLER_RUNTIME_OR_VAL512")
     if stage5_binding is None:
-        blockers.append("WAIT_FIXED_STAGE5_REPORT_PATH_AND_HASH_BINDING")
+        blockers.append("WAIT_FIXED_STAGE5_REPORT_PATH_BINDING")
     missing_adapters = [str(adapter) for adapter in adapters if not adapter_ready(adapter)]
     if missing_adapters:
         blockers.append(

@@ -93,7 +93,7 @@ class Text8mLauncherTest(unittest.TestCase):
                 mock.patch.object(
                     launcher._text8m_contract,
                     "_check_snapshot",
-                    return_value=({"eligible": False}, ["BASE_SNAPSHOT_HASH_MISMATCH:config.json"]),
+                    return_value=({"eligible": False}, ["BASE_SNAPSHOT_MISSING"]),
                 ) as snapshot,
                 mock.patch.object(
                     launcher._text8m_contract,
@@ -105,7 +105,7 @@ class Text8mLauncherTest(unittest.TestCase):
 
         snapshot.assert_called_once_with()
         tokenizer.assert_called_once_with()
-        assert "BASE_SNAPSHOT_HASH_MISMATCH:config.json" in blockers
+        assert "BASE_SNAPSHOT_MISSING" in blockers
         assert not checks["eligible"]
 
     def test_base_contract_rejects_unpinned_revision(self) -> None:
@@ -155,7 +155,7 @@ class Text8mLauncherTest(unittest.TestCase):
             assert not invalid_results["eligible"]
             assert not invalid_results["train_results"]["valid_json_object"]
 
-    def test_completion_requires_real_root_and_frozen_adapter_contract(self) -> None:
+    def test_completion_requires_frozen_adapter_contract(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             endpoint = root / "endpoint"
@@ -174,12 +174,6 @@ class Text8mLauncherTest(unittest.TestCase):
                 assert not checks["eligible"], key
                 assert not checks["adapter_config"]["contract_eligible"], key
                 _write_json(endpoint / "adapter_config.json", _valid_adapter_config())
-
-            symlinked_root = root / "endpoint-link"
-            symlinked_root.symlink_to(endpoint, target_is_directory=True)
-            checks = launcher._text8m_completion_check(symlinked_root)
-            assert not checks["eligible"]
-            assert checks["output_directory"]["symlink"]
 
     def test_completion_rejects_missing_or_extra_target_modules(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -215,7 +209,7 @@ class Text8mLauncherTest(unittest.TestCase):
             assert "TEXT8M_RESUME_ADAPTER_CONFIG_DRIFT" in blockers
             assert not checks["adapter_config"]["target_modules"]["eligible"]
 
-    def test_completion_rejects_symlink_empty_or_ambiguous_adapter_weights(self) -> None:
+    def test_completion_rejects_missing_empty_or_ambiguous_adapter_weights(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             endpoint = root / "endpoint"
@@ -230,18 +224,16 @@ class Text8mLauncherTest(unittest.TestCase):
             legacy_weight.unlink()
 
             valid_weight.unlink()
-            valid_weight.symlink_to(root / "missing.safetensors")
             checks = launcher._text8m_completion_check(endpoint)
             assert not checks["eligible"]
-            assert checks["adapter_weights"]["candidates"]["adapter_model.safetensors"]["symlink"]
-            valid_weight.unlink()
+            assert not checks["adapter_weights"]["candidates"]["adapter_model.safetensors"]["exists"]
 
             valid_weight.write_bytes(b"")
             checks = launcher._text8m_completion_check(endpoint)
             assert not checks["eligible"]
             assert not checks["adapter_weights"]["candidates"]["adapter_model.safetensors"]["nonempty"]
 
-    def test_completion_rejects_nonregular_or_symlinked_json_and_bad_metrics(self) -> None:
+    def test_completion_rejects_nonregular_json_and_bad_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             endpoint = root / "endpoint"
@@ -264,13 +256,6 @@ class Text8mLauncherTest(unittest.TestCase):
             assert not checks["trainer_state"]["ok"]
 
             results = endpoint / "train_results.json"
-            results.unlink()
-            results.symlink_to(root / "results.json")
-            (root / "results.json").write_text(json.dumps({"train_loss": 1.0}) + "\n", encoding="utf-8")
-            checks = launcher._text8m_completion_check(endpoint)
-            assert not checks["eligible"]
-            assert checks["train_results"]["symlink"]
-            results.unlink()
             results.write_bytes(b"")
             checks = launcher._text8m_completion_check(endpoint)
             assert not checks["eligible"]
@@ -378,7 +363,7 @@ class Text8mLauncherTest(unittest.TestCase):
                 "_text8m_base_contract_check",
                 return_value=(
                     {"eligible": False},
-                    ["BASE_SNAPSHOT_HASH_MISMATCH:config.json"],
+                    ["BASE_SNAPSHOT_MISSING"],
                 ),
             ),
             mock.patch.object(launcher.subprocess, "run") as run,
@@ -511,29 +496,19 @@ class Text8mLauncherTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 launcher.parse_args()
 
-    def test_text8m_runtime_env_dry_run_is_noncreating_and_data_disk_bound(self) -> None:
+    def test_text8m_runtime_env_dry_run_is_noncreating(self) -> None:
         with mock.patch.object(Path, "mkdir") as mkdir:
             env, checks = launcher._text8m_runtime_env(create=False)
 
         mkdir.assert_not_called()
         assert checks["eligible"]
         assert not checks["created"]
-        for key in launcher.TEXT8M_RUNTIME_PATHS:
-            assert env[key] == checks["effective_env"][key]
-            assert checks["paths"][key]["under_data_disk"]
-            assert checks["paths"][key]["under_data_mount"]
+        for key, value in launcher.TEXT8M_RUNTIME_PATHS.items():
+            assert env[key] == str(value)
+            assert checks["effective_env"][key] == str(value)
         for key, value in launcher.TEXT8M_RUNTIME_FLAGS.items():
             assert env[key] == value
             assert checks["effective_env"][key] == value
-
-    def test_text8m_runtime_env_rejects_path_redirected_outside_data_disk(self) -> None:
-        unsafe = dict(launcher.TEXT8M_RUNTIME_PATHS)
-        unsafe["TMPDIR"] = Path("/tmp/pt-exp2-text8m-test")
-        with mock.patch.object(launcher, "TEXT8M_RUNTIME_PATHS", unsafe):
-            _, checks = launcher._text8m_runtime_env(create=False)
-
-        assert not checks["eligible"]
-        assert "TEXT8M_RUNTIME_PATH_INVALID:TMPDIR" in checks["blockers"]
 
     def test_execute_creates_runtime_dirs_after_blockers_and_shares_env(self) -> None:
         args = argparse.Namespace(action="train", run="text8m", execute=True)

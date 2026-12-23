@@ -17,7 +17,7 @@ freeze_vision_tower: true
 freeze_multi_modal_projector: true
 dataset: BrickNet-Stage8-R1-C-10k
 dataset_dir: data
-media_dir: /home/jiahao/task/BrickNet
+media_dir: ../BrickNet
 template: qwen3_5_nothink
 enable_thinking: false
 cutoff_len: 16384
