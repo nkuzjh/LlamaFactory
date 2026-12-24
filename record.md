@@ -1,4 +1,4 @@
-> 旧文档，不再更新。UM 各实验的命令仍以本文为准；项目入口和前置阅读改为 [project-hub/README.md](../project-hub/README.md)，在新环境重跑的命令记在 [project-hub/commands.md](../project-hub/commands.md)。
+> 旧文档，不再更新。UM 各实验的命令仍以本文为准；项目入口和前置阅读改为 [lego-dochub/README.md](../lego-dochub/README.md)，在新环境重跑的命令记在 [lego-dochub/commands.md](../lego-dochub/commands.md)。
 
 # Experiment record
 

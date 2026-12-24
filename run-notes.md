@@ -69,7 +69,7 @@ CUDA_VISIBLE_DEVICES=0 llamafactory-cli train \
 - `bricknet_dataset_version` 默认 `v1`。对已物化的 BrickNet SFT/VAL/RL 数据显式设 `v2` 时，选对应的 `_v2` registry entry，并隔离没有显式版本后缀的 tokenized cache。
 - 这个开关只改数据和媒体版本，不改 Stage 2 label schema、output directory 和 adapter。
 - PT 没有 official v2 entry，PT 配置继续用 `v1`。
-- 数据语义见 `../project-hub/topics/data-bricknet-mm.md`。
+- 数据语义见 `../lego-dochub/topics/data-bricknet-mm.md`。
 
 ## SFT 配置
 - `train_on_prompt=false`：只监督 assistant response；多轮自定义 mask 要由明确的数据或训练实现验证。
@@ -98,14 +98,14 @@ CUDA_VISIBLE_DEVICES=0 llamafactory-cli train \
   cd ../BrickNet
   conda run -n bricknet --no-capture-output python data_preprocess/build_bricknet_text8m.py prepare-view
   ```
-- 同步后按 `manifest.json` 逐分片核对，期望 `shards 31 rows 7698261 mismatch 0`；作业脚本见 `../project-hub/setup.md` 第 2 节第 15 步。
+- 同步后按 `manifest.json` 逐分片核对，期望 `shards 31 rows 7698261 mismatch 0`；作业脚本见 `../lego-dochub/setup.md` 第 2 节第 15 步。
 - `manifest.json` 的 `sources` 能看出用的是哪版原始数据：原版 `paths_pt` 是 172,329,009,076 字节，update 版是 170,973,699,906 字节。
 - tokenized 缓存（UM 上同类缓存约 65 GB）：launcher 带 `--execute` 时自动构建，也可以先在 CPU 作业里单独建：
   ```bash
   HF_HUB_OFFLINE=1 conda run -n llamafactory --no-capture-output python scripts/build_tokenized_cache_with_length.py \
     --config examples/train_lora/qwen35_08b_bricknet_pt_exp2_text8m.yaml --num-proc 4
   ```
-- 开跑前还要处理的事见 `../project-hub/handoffs/2026-12-22-nus-text8m-prereqs.md`。
+- 开跑前还要处理的事见 `../lego-dochub/handoffs/2026-12-22-nus-text8m-prereqs.md`。
 
 ## launcher
 - launcher 按直接占卡写（`--gpus 0 1`），在 PBS 下的行为没有验证。
@@ -113,7 +113,7 @@ CUDA_VISIBLE_DEVICES=0 llamafactory-cli train \
 - launcher 里 BrickNet 和 ms-swift 的位置从脚本所在的仓库推出（`../BrickNet`、`../ms-swift`），conda 环境的解释器和 HF 缓存按家目录找。训练 YAML 的 `media_dir` 和 `data/dataset_info.json` 的 `file_name` 是相对路径，`llamafactory-cli` 在仓库根目录下运行。
 - text8m launcher 的缓存和临时目录默认在家目录下，设 `TEXT8M_RUNTIME_ROOT` 可以换位置。
 - `tmp_bash/` 和 `data/` 下各 manifest、审计报告里的旧绝对路径是历史记录，不改。
-- launcher 和 cache builder 按 `../project-hub/AGENTS.md` 的"不过度防御"处理哈希：只记录，不拦截。脚本里没有写死的哈希常量，不重算大文件哈希，不钉 GPU 号、绝对路径和软链接与否。
+- launcher 和 cache builder 按 `../lego-dochub/AGENTS.md` 的"不过度防御"处理哈希：只记录，不拦截。脚本里没有写死的哈希常量，不重算大文件哈希，不钉 GPU 号、绝对路径和软链接与否。
 - 仍然会拦的：必需的文件和目录不存在、行数或样本数不对、audit 报告有错误或截断、tokenizer 特殊 token 不符、基座 revision 不符、输出已存在。
 - tokenized cache 是否可用按字段判断：模型名和 revision、数据集名和 registry 条目、预处理字段、行数、列和长度校验。改了别的预处理参数要换新的 `tokenized_path`。`--refresh-manifest` 已删除。
 - registry 条目里的 `file_name` 只比最后两段（所在目录名和文件名），其余字段全比。改路径之前建的 cache、别的机器上建的 cache 不会因为路径写法被判过期。

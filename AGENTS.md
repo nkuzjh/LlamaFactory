@@ -1,13 +1,13 @@
 # LlamaFactory · Agent 说明
 
-项目规范在 `../project-hub/AGENTS.md`，先读它。
+项目规范在 `../lego-dochub/AGENTS.md`，先读它。
 
 ## 职责
 - 项目的 PT/SFT 训练、预测和模型链（adapter 叠加、合并）。
 - conda 环境：`llamafactory`。
 
 ## 运行注意事项
-- 旧的 `record.md`、`experiment_results.md`、`bricknet-*.md` 原样保留；新的实验登记写到 `../project-hub/experiments.md`，命令写到 `../project-hub/commands.md`。
+- 旧的 `record.md`、`experiment_results.md`、`bricknet-*.md` 原样保留；新的实验登记写到 `../lego-dochub/experiments.md`，命令写到 `../lego-dochub/commands.md`。
 - 正式实验以最终 YAML 或完整 CLI 为准；WebUI 只用来探索参数。
 - 改了 template、thinking、数据版本、`cutoff_len`、packing、像素设置等预处理参数，要换一个新的 `tokenized_path`。
 - 其余见 [run-notes.md](run-notes.md)。

@@ -1,4 +1,4 @@
-> 旧账本，不再更新，也不再是唯一结果事实源。结果已迁入 [project-hub/experiments.md](../project-hub/experiments.md)，新结果只登记在那里；项目入口是 [project-hub/README.md](../project-hub/README.md)，不一致时以 project-hub 为准。
+> 旧账本，不再更新，也不再是唯一结果事实源。结果已迁入 [lego-dochub/experiments.md](../lego-dochub/experiments.md)，新结果只登记在那里；项目入口是 [lego-dochub/README.md](../lego-dochub/README.md)，不一致时以 lego-dochub 为准。
 
 # BrickNet-MM 实验结果账本
 

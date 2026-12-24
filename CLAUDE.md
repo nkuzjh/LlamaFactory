@@ -1,2 +1,2 @@
-@../project-hub/AGENTS.md
+@../lego-dochub/AGENTS.md
 @AGENTS.md
